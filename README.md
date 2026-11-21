@@ -8,11 +8,14 @@
 主仓缺省提交**不引用**它（工厂表仍是空表，`mod_count_is_zero` 不变）。
 
 > **拆分进行中（2026-11-21，计划 `plan/PLAN-desk-pet-frontend-split-2026-11-21.md`）**：
-> 本仓正在承接原生前端（P2）。P0+M1 阶段 `Cargo.toml` 的 path 依赖指向 M1
-> 拆分分支工作树 `../Live2D-Ai-companion/crates/live2d-ai-mod-system`
->（含新的通用前端宿主能力），`src/fake_host.rs` 是该能力的 Mod 侧测试骨架；
-> 待 P2 的 CORE_CONTRACT_SHA 导出流程落地后改指统一导出路径。**禁止**指回
-> 旧树 `/home/skystar/Live2D-Ai`。
+> 本仓正在承接原生前端（P2）。M1R 起 `Cargo.toml` 以 **full SHA git 绑定**
+> 主仓契约层：`live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "5470871705a644a5c1447c524e509be051369c47" }`
+>（M1R「契约收口」提交；P0 阶段可移动的 sibling path 工作树已废弃——工作树
+> 分支推进 / 切换不再影响本仓构建，已实测破坏工作树源码后 `cargo test --locked`
+> 照常全绿）。D1 迁移期间 M 仓后续契约提交需**显式 bump rev**；
+> `src/fake_host.rs` 是宿主能力的 Mod 侧测试骨架（M1R 已补溢出身份恢复 /
+> close→reopen / 旧 epoch 隔离三族回归）；待 P2 的 CORE_CONTRACT_SHA 导出流程
+> 落地后改指统一导出路径。**禁止**指回旧树 `/home/skystar/Live2D-Ai`。
 
 ## 这是什么 / 不是什么
 
