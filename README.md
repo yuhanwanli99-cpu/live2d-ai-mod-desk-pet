@@ -4,8 +4,15 @@
 稳定 id **`desk-pet`**，工厂 **`FACTORY`**（`DeskPetFactory`），`api_version = 1`。
 
 本仓库是**独立本地仓库**（仓库根 = crate 根，`Cargo.toml` 末尾空的 `[workspace]`），
-与主仓 `/home/skystar/Live2D-Ai` **同级**，不是 submodule，也不是 vendored 副本。
+与主仓 `/home/skystar/Live2D-Ai-companion` **同级**，不是 submodule，也不是 vendored 副本。
 主仓缺省提交**不引用**它（工厂表仍是空表，`mod_count_is_zero` 不变）。
+
+> **拆分进行中（2026-11-21，计划 `plan/PLAN-desk-pet-frontend-split-2026-11-21.md`）**：
+> 本仓正在承接原生前端（P2）。P0+M1 阶段 `Cargo.toml` 的 path 依赖指向 M1
+> 拆分分支工作树 `../Live2D-Ai-companion/crates/live2d-ai-mod-system`
+>（含新的通用前端宿主能力），`src/fake_host.rs` 是该能力的 Mod 侧测试骨架；
+> 待 P2 的 CORE_CONTRACT_SHA 导出流程落地后改指统一导出路径。**禁止**指回
+> 旧树 `/home/skystar/Live2D-Ai`。
 
 ## 这是什么 / 不是什么
 

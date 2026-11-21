@@ -9,8 +9,12 @@ authors = ["Sakura Motion Project"]
 
 # 依赖方向只有「Mod → 主仓」：只用 Mod 系统契约，**不用 runtime**（本 Mod 不读
 # 密钥、不读 .env、不发网络请求）。不依赖 live2d-ai-desktop / l2d，不链接 user32。
+#
+# desk-pet 拆分（2026-11-21，P0+M1）：path 依赖指向 M1 拆分分支工作树
+# `Live2D-Ai-companion`（含通用前端宿主能力）；待 P2 的 CORE_CONTRACT_SHA
+# 导出流程落地后再改指统一导出路径。**禁止**指回旧树 /home/skystar/Live2D-Ai。
 [dependencies]
-live2d-ai-mod-system = { path = "../Live2D-Ai/crates/live2d-ai-mod-system" }
+live2d-ai-mod-system = { path = "../Live2D-Ai-companion/crates/live2d-ai-mod-system" }
 serde_json = "1"
 
 [lints.rust]

@@ -53,6 +53,12 @@
 pub mod config;
 pub mod spec;
 
+/// desk-pet 拆分 P0（2026-11-21）：fake host / fake UI driver 测试骨架
+///（M1 通用前端宿主能力的 Mod 侧视角回归；P2 迁入 UI 控制器后升级为
+/// 控制器单测底座）。仅 `cfg(test)`，无生产行为。
+#[cfg(test)]
+mod fake_host;
+
 use std::sync::{Arc, RwLock};
 
 use live2d_ai_mod_system::{
