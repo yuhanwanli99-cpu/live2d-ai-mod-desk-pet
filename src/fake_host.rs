@@ -17,21 +17,30 @@
 //! P2 迁移 UI 控制器时，这套骨架直接升级为控制器的单测底座（fake 替身不变，
 //! driver 被真实现替换）。**P0 不改任何生产行为**：本文件只在 `cfg(test)`。
 //!
-//! # M1R2 返修要点（本轮）
+//! # M1R3 返修要点（本轮：合同简化）
+//!
+//! - **快照宿主单调权威**：hub（M 仓）拒绝旧 epoch / 同 epoch 旧 turn 的
+//!   事件改写快照身份或重新置 Playing；`session=None` 是**全局桶**（不清
+//!   已知 session）、`turn=None` 不清已知 turn。消费端 resync **无条件
+//!   采纳**快照（`apply_snapshot` 纯采纳）——旧「消费端自行防回退」合同
+//!   废弃（全新订阅者没有旧绑定可比，无法保证 reopen 正确）。
+//! - **两个新反例**：旧 VoiceStarted 不得经快照重开 Playing；全新消费者
+//!   reopen 直接拿到权威快照（含 Playing=true）。
+//! - **Own Config 单在飞**（与 M 仓真实 writer 同款）：pending>0 时新提交
+//!   拒绝；confirmed==seq 成为确定的成功判定。fake 的 `submit` 同步实现
+//!   这条合同。
+//!
+//! # M1R2 返修要点（历史）
 //!
 //! - **reducer 身份修正**：同 epoch 内「新 turn 的事件」= 合法换会话/推进
 //!   （旧实现误判 foreign）；旧 turn 一律隔离（不得回写文本/点亮发声/回退
-//!   绑定）；`session=None` 不是通配符（匿名事件按当前绑定解释，不重绑）。
-//! - **快照身份单调**：hub 快照 = 最后一次发布的身份，**宿主不保证单调**
-//!   （迟到的旧身份事件可能成为最新快照）——消费端 resync 时必须拒绝
-//!   epoch/session/turn 回退（`apply_snapshot` 的单调保护）。
+//!   绑定）；`session=None` 是全局桶（生效不重绑，不当作任何会话的通配）。
 //! - **真实溢出反例**：容量 2 + 发布 VoiceEnded → NewEpoch → Sentence ×2，
 //!   被挤掉的确实是 **VoiceEnded 与 NewEpoch**（以 `consumed_kinds` 证明
 //!   存活的只有两条 Sentence），快照收口并恢复完整身份。
 //! - **fake capabilities 可控化**：playback / ASR / say / catalog / launcher
 //!   全部带可设探针（不再是固定答案）；own config 严格区分「已入队」与
-//!   「已落盘」（提交只入队，测试显式 `persist_one` 推进确认序号——与
-//!   M 仓真实 writer 的提交序号语义一致）。
+//!   「已落盘」。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,19 +55,20 @@ use live2d_ai_mod_system::{
 
 // ------------------------------------------------------------ FakeOwnConfig
 
-/// Fake own-config 状态机：与 M 仓真实 writer 同款语义（M1R2）。
+/// Fake own-config 状态机：与 M 仓真实 writer 同款语义（M1R3 单在飞）。
 ///
-/// - `submit`：分配**提交序号**（per-Mod 从 1 起，单调）并入队，返回序号；
+/// - `submit`：**单在飞**——已有一笔未决（队列非空）时拒绝（`None`）；
+///   否则分配**提交序号**（per-Mod 从 1 起，单调）并入队，返回序号；
 /// - `persist_one`：**显式**消化一笔排队 patch（测试扮演后台 writer）——
 ///   成功 → `confirmed_version` = 该笔序号；失败 → 记 `last_error`，确认
-///   不推进（跳号痕迹）；
+///   不推进（等 `pending == 0` 后 `confirmed == seq` 相等判定，确定语义）；
 /// - `status`：pending / confirmed_version / last_error 如实。
 ///
 /// 与旧 fake 的本质区别：**「已入队」≠「已落盘」**——submit 之后
 /// confirmed 仍是旧值，必须等 persist_one 才推进。
 #[derive(Default)]
 pub(crate) struct FakeOwnConfig {
-    /// 排队中的 (提交序号, patch)。
+    /// 排队中的 (提交序号, patch)（单在飞：至多一条）。
     queue: Vec<(u64, serde_json::Value)>,
     /// 全部提交过的 patch（按提交序号升序）。
     pub log: Vec<(u64, serde_json::Value)>,
@@ -69,6 +79,9 @@ pub(crate) struct FakeOwnConfig {
 
 impl FakeOwnConfig {
     fn submit(&mut self, patch: serde_json::Value) -> Option<u64> {
+        if !self.queue.is_empty() {
+            return None;
+        }
         self.next_seq += 1;
         let seq = self.next_seq;
         self.queue.push((seq, patch.clone()));
@@ -285,14 +298,16 @@ impl FakeUiState {
                     (Some(cur_s), Some(s)) if s == cur_s => Verdict::KeepIdentity,
                     (None, Some(_)) => Verdict::AdoptIdentity, // 尚未绑定：接受并绑定
                     _ if self.session.is_none() && ev.session.is_none() => Verdict::KeepIdentity,
-                    // 同轮不同会话 = 串台；匿名事件（None）按当前绑定解释，不重绑。
+                    // 同轮不同会话 = 串台；None = 全局桶（宿主归一化后的
+                    // 全局事实，不属于任何会话）：生效但不重绑。
                     (Some(_), None) => Verdict::KeepIdentity,
                     (Some(_), Some(_)) => Verdict::Isolate,
                     (None, None) => Verdict::KeepIdentity,
                 },
             };
         }
-        // 任一方缺 turn：会话一致（或匿名）才生效；不重绑。
+        // 任一方缺 turn：会话一致（或全局桶 None——宿主归一化后的全局
+        // 事实，不属于任何会话，生效不重绑）才生效；不重绑。
         match (&self.session, &ev.session) {
             (Some(cur), Some(s)) if s == cur => Verdict::KeepIdentity,
             (None, Some(_)) => Verdict::AdoptIdentity,
@@ -349,23 +364,16 @@ impl FakeUiState {
         self.resyncs += 1;
     }
 
-    /// 按快照恢复，**身份不回退**（M1R2 单调保护）。
+    /// 按快照恢复——**无条件采纳**（M1R3）。
     ///
-    /// hub 快照 = 最后一次发布的身份——宿主不保证单调（迟到的旧身份事件
-    /// 可能成为最新快照）。消费端规则：快照身份更旧（epoch 更小，或同
-    /// epoch 且 turn 更小）时**保留当前绑定**；`voice_active` 仍取快照
-    ///（宁可错收口也不卡 Playing——播放事实由宿主 cpal 状态背书）。
+    /// 宿主保证快照单调权威（hub 拒绝旧 epoch / 旧 turn 事件改写身份或
+    /// 重新置 Playing；None 不清已知身份）：消费端不再需要自行防回退
+    /// ——旧合同「每个新消费者自己猜」对全新订阅者（reopen，无旧绑定
+    /// 可比）根本无法保证正确。
     fn apply_snapshot(&mut self, snap: live2d_ai_mod_system::FrontendSnapshot) {
-        let regresses = snap.epoch < self.epoch
-            || (snap.epoch == self.epoch
-                && self
-                    .turn
-                    .is_some_and(|cur| snap.turn.is_some_and(|t| t < cur)));
-        if !regresses {
-            self.epoch = snap.epoch;
-            self.session = snap.session.clone();
-            self.turn = snap.turn;
-        }
+        self.epoch = snap.epoch;
+        self.session = snap.session.clone();
+        self.turn = snap.turn;
         self.voice_active = snap.voice_active;
     }
 }
@@ -511,8 +519,16 @@ fn own_config_submit_is_queued_not_persisted_until_writer_confirms() {
         .submit(serde_json::json!({"skin": "a/b.model3.json"}))
         .expect("入队成功");
     assert_eq!(seq1, 1, "提交序号从 1 起");
+    // M1R3 单在飞：上一笔未落定时新提交必须被拒（None，不分配序号）。
+    assert_eq!(
+        services
+            .own_config
+            .submit(serde_json::json!({"opacity": 0.9})),
+        None,
+        "单在飞：pending=1 时新提交拒绝"
+    );
     let st = services.own_config.status();
-    assert_eq!(st.pending, 1, "已入队");
+    assert_eq!(st.pending, 1, "已入队（且只有一笔）");
     assert_eq!(st.confirmed_version, 0, "尚未落盘：confirmed 不得推进");
     assert_eq!(st.last_error, None);
 
@@ -839,11 +855,12 @@ fn overflow_resync_recovers_identity_and_closes_playing() {
     assert!(ui.resyncs >= 1, "溢出必须触发 resync");
 }
 
-/// M1R2：快照身份**不回退**——宿主把迟到的旧身份事件当成最新快照时
-///（hub 快照 = 最后一次发布，不保证单调），消费端 resync 必须保留
-/// 当前绑定，只取收口事实（voice_active）。
+/// M1R3：快照身份由**宿主保证单调权威**——迟到的旧身份事件（epoch 3）
+/// 即使是最后一次发布，hub 也不让它改写快照。消费端 resync 无条件采纳
+/// 快照即可得到正确身份（旧合同「消费端自行防回退」已废弃——那对
+/// 全新订阅者根本无法保证）。
 #[test]
-fn snapshot_resync_never_regresses_identity() {
+fn snapshot_identity_is_host_authoritative() {
     let (services, host) = FakeHost::services();
     let rx = services
         .frontend_events
@@ -865,8 +882,8 @@ fn snapshot_resync_never_regresses_identity() {
     );
 
     // 宿主异常时序：两条新代事件后，**最后一条**发布的是迟到的旧身份
-    // 事件（epoch 3）——容量 2 → 第三条触发溢出，且 hub 快照此刻 =
-    // 最后发布的旧身份事件（快照不保证单调，这正是要防的）。
+    // 事件（epoch 3 的 VoiceEnded）——容量 2 → 溢出。宿主单调权威：
+    // 这条旧事件对快照完全无效。
     host.hub.publish(
         FrontendEventKind::Sentence {
             text: "新代句子甲".to_string(),
@@ -884,21 +901,101 @@ fn snapshot_resync_never_regresses_identity() {
         Some(9),
     );
     host.hub.publish(
-        FrontendEventKind::VoiceEnded, // 迟到的旧代收口，成为「最新快照」
+        FrontendEventKind::VoiceEnded, // 迟到的旧代收口（最后发布）
         3,
         Some("s3".to_string()),
         Some(7),
     );
 
     ui.poll(&rx);
-    // 溢出 → 快照 resync；快照身份（epoch 3 / s3 / 7）比当前（5 / s5 / 9）
-    // 旧：必须拒绝回退。
+    // 溢出 → 快照 resync：快照身份仍是权威的 (5, s5, 9)——宿主拒绝了
+    // 旧事件的改写，消费端无条件采纳也是对的。
     assert!(ui.resyncs >= 1);
-    assert_eq!(ui.epoch, 5, "快照身份更旧时不得回退 epoch");
-    assert_eq!(ui.session.as_deref(), Some("s5"), "session 绑定保留");
-    assert_eq!(ui.turn, Some(9), "turn 绑定保留");
-    // voice_active 仍取快照（收口事实宁可采纳，不卡 Playing）。
+    assert_eq!(ui.epoch, 5, "宿主权威：旧事件不得改写快照 epoch");
+    assert_eq!(ui.session.as_deref(), Some("s5"));
+    assert_eq!(ui.turn, Some(9));
+    // voice_active 取快照（NewEpoch 已收口 → false）。
     assert!(!ui.voice_active);
+}
+
+/// M1R3 反例一：**旧 VoiceStarted 快照**——当前代已收口后，迟到的旧代
+/// VoiceStarted 不得经快照让新轮重新进入 Playing（旧合同下消费端只采
+/// voice_active、不比身份，会踩这个坑；现在宿主直接拒绝旧事件）。
+#[test]
+fn stale_voice_started_cannot_reopen_playing_via_snapshot() {
+    let (services, host) = FakeHost::services();
+    let rx = services
+        .frontend_events
+        .subscribe(2)
+        .expect("fake host 能力可用");
+
+    // 当前代：开嗓 → 收口（快照 voice_active=false）。
+    host.hub.publish(
+        FrontendEventKind::VoiceStarted,
+        6,
+        Some("s6".to_string()),
+        Some(11),
+    );
+    host.hub.publish(
+        FrontendEventKind::VoiceEnded,
+        6,
+        Some("s6".to_string()),
+        Some(11),
+    );
+    // 迟到的旧代 VoiceStarted（epoch 5）：对快照无效（不置真）。
+    host.hub.publish(
+        FrontendEventKind::VoiceStarted,
+        5,
+        Some("s5".to_string()),
+        Some(10),
+    );
+    // 当前代再一句（触发容量 2 溢出，逼消费端走快照 resync）。
+    host.hub.publish(
+        FrontendEventKind::Sentence {
+            text: "当前代句子".to_string(),
+        },
+        6,
+        Some("s6".to_string()),
+        Some(11),
+    );
+
+    let mut ui = FakeUiState::default();
+    ui.poll(&rx);
+    // 快照 resync：voice_active=false（旧 VoiceStarted 被宿主拒绝），
+    // 身份是当前代 (6, s6, 11)。
+    assert!(ui.resyncs >= 1);
+    assert!(!ui.voice_active, "旧 VoiceStarted 不得经快照重开 Playing");
+    assert_eq!(ui.epoch, 6);
+    assert_eq!(ui.session.as_deref(), Some("s6"));
+    assert_eq!(ui.turn, Some(11));
+}
+
+/// M1R3 反例二：**全新消费者 reopen**——新订阅者没有任何旧绑定可比，
+/// 快照必须是它唯一且正确的恢复依据（这正是旧「消费端防回退」合同
+/// 无法覆盖的场景）。
+#[test]
+fn fresh_consumer_reopen_adopts_authoritative_snapshot() {
+    let (services, host) = FakeHost::services();
+    // 宿主正在播放第 4 代、会话 s4、turn 8。
+    host.hub.publish(
+        FrontendEventKind::VoiceStarted,
+        4,
+        Some("s4".to_string()),
+        Some(8),
+    );
+    // 全新消费者（FakeUiState::default，无任何旧绑定）订阅 + reopen：
+    let rx = services.frontend_events.subscribe(4).expect("enabled");
+    let mut ui = FakeUiState::default();
+    ui.reopen(&rx);
+    // 无条件采纳快照 → 直接拿到权威状态（含 Playing=true）。
+    assert!(ui.voice_active, "全新消费者按快照恢复播放态");
+    assert_eq!(ui.epoch, 4);
+    assert_eq!(ui.session.as_deref(), Some("s4"));
+    assert_eq!(ui.turn, Some(8));
+    assert_eq!(ui.resyncs, 1);
+    // 历史不重放。
+    assert!(ui.sentences.is_empty());
+    assert_eq!(ui.last_user_line, None);
 }
 
 /// close → reopen 全周期（M1R2 扩充）：

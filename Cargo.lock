@@ -19,7 +19,7 @@ dependencies = [
 [[package]]
 name = "live2d-ai-mod-system"
 version = "0.7.0-rc.1"
-source = "git+file:///home/skystar/Live2D-Ai-companion?rev=490be51f3cd7fc3fd016771508da3d2d76eb52df#490be51f3cd7fc3fd016771508da3d2d76eb52df"
+source = "git+file:///home/skystar/Live2D-Ai-companion?rev=8282f882e01db4f5c2339146d7b4663cf6971685#8282f882e01db4f5c2339146d7b4663cf6971685"
 dependencies = [
  "log",
  "serde_json",

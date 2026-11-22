@@ -9,14 +9,19 @@
 
 > **拆分进行中（2026-11-21，计划 `plan/PLAN-desk-pet-frontend-split-2026-11-21.md`）**：
 > 本仓正在承接原生前端（P2）。M1R 起 `Cargo.toml` 以 **full SHA git 绑定**
-> 主仓契约层：`live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "490be51f3cd7fc3fd016771508da3d2d76eb52df" }`
->（M1R2「契约收口」提交，含 `submit -> Option<u64>` 提交序号语义；M1R 时为
+> 主仓契约层：`live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "8282f882e01db4f5c2339146d7b4663cf6971685" }`
+>（M1R3「合同简化」提交：Own Config **单在飞**——pending>0 拒绝新提交，
+> `confirmed == seq` 确定成功判定；快照**宿主侧单调权威**——旧 epoch/turn
+> 事件不改写身份、不重开 Playing，`session=None` 全局桶、缺 turn 不清已知
+> turn，消费端 resync 无条件采纳。M1R2 时为 `490be51f…`、M1R 时为
 > `54708717…`；P0 阶段可移动的 sibling path 工作树已废弃——工作树分支推进 /
 > 切换不再影响本仓构建，已实测破坏工作树源码后 `cargo test --locked`
 > 照常全绿）。D1 迁移期间 M 仓后续契约提交需**显式 bump rev**；
-> `src/fake_host.rs` 是宿主能力的 Mod 侧测试骨架（M1R2 已补：reducer 身份
-> 判定——同 epoch 新 turn 合法换会话 / 旧 turn 隔离 / None 非通配；快照身份
-> 单调保护；真实溢出反例（VoiceEnded + NewEpoch 双丢，`consumed_kinds`
+> `src/fake_host.rs` 是宿主能力的 Mod 侧测试骨架（M1R3 已对齐：快照无条件
+> 采纳（宿主保证单调权威）；两个新反例——旧 VoiceStarted 不得经快照重开
+> Playing、全新消费者 reopen 直接恢复权威播放态；own config 单在飞 fake；
+> M1R2 补的 reducer 身份判定——同 epoch 新 turn 合法换会话 / 旧 turn 隔离 /
+> None 全局桶；真实溢出反例（VoiceEnded + NewEpoch 双丢，`consumed_kinds`
 > 证明）；全能力可控探针 + own config「入队 ≠ 落盘」语义）；待 P2 的
 > CORE_CONTRACT_SHA 导出流程落地后改指统一导出路径。**禁止**指回旧树
 > `/home/skystar/Live2D-Ai`。
