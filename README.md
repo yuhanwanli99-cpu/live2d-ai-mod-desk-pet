@@ -8,23 +8,33 @@
 主仓缺省提交**不引用**它（工厂表仍是空表，`mod_count_is_zero` 不变）。
 
 > **拆分进行中（2026-11-21，计划 `plan/PLAN-desk-pet-frontend-split-2026-11-21.md`）**：
-> 本仓正在承接原生前端（P2）。M1R 起 `Cargo.toml` 以 **full SHA git 绑定**
-> 主仓契约层：`live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "8282f882e01db4f5c2339146d7b4663cf6971685" }`
->（M1R3「合同简化」提交：Own Config **单在飞**——pending>0 拒绝新提交，
-> `confirmed == seq` 确定成功判定；快照**宿主侧单调权威**——旧 epoch/turn
-> 事件不改写身份、不重开 Playing，`session=None` 全局桶、缺 turn 不清已知
-> turn，消费端 resync 无条件采纳。M1R2 时为 `490be51f…`、M1R 时为
-> `54708717…`；P0 阶段可移动的 sibling path 工作树已废弃——工作树分支推进 /
-> 切换不再影响本仓构建，已实测破坏工作树源码后 `cargo test --locked`
-> 照常全绿）。D1 迁移期间 M 仓后续契约提交需**显式 bump rev**；
-> `src/fake_host.rs` 是宿主能力的 Mod 侧测试骨架（M1R3 已对齐：快照无条件
-> 采纳（宿主保证单调权威）；两个新反例——旧 VoiceStarted 不得经快照重开
-> Playing、全新消费者 reopen 直接恢复权威播放态；own config 单在飞 fake；
-> M1R2 补的 reducer 身份判定——同 epoch 新 turn 合法换会话 / 旧 turn 隔离 /
-> None 全局桶；真实溢出反例（VoiceEnded + NewEpoch 双丢，`consumed_kinds`
-> 证明）；全能力可控探针 + own config「入队 ≠ 落盘」语义）；待 P2 的
-> CORE_CONTRACT_SHA 导出流程落地后改指统一导出路径。**禁止**指回旧树
-> `/home/skystar/Live2D-Ai`。
+> 本仓正在承接原生前端（P2，D1 尚未启动）。
+>
+> **依赖绑定（事实，不含推断）**：`Cargo.toml` 以 **full SHA git 绑定**主仓契约层：
+> `live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "8282f882e01db4f5c2339146d7b4663cf6971685" }`
+> —— 即 **M1R3** 提交。因此 `cargo test --locked` 的绿灯只证明「本仓当前
+> 工作树 + M1R3 契约」，**不**证明 M1R4 / M1R4R 的工作树改动。M 仓后续
+> 合同提交必须先提交拿 full SHA，再显式 bump 本仓 rev（待授权）。
+>
+> **M1R4R 待绑定的宿主合同变化**（M 仓工作区改动，未提交）：
+> - 快照单调权威**由宿主保证**：旧 epoch / 同 epoch 旧 turn / 显式异会话
+>   （含缺 turn 的异会话事件）不得改写身份或重开 Playing；`session=None` 是
+>   全局桶（普通事件不清已知绑定），**唯一**例外是权威新 turn 的 `UserLine`
+>   把会话整体重绑到全局桶；
+> - `NewEpoch(None, None)` 只推进 epoch / 收口播放，不清已知身份；
+> - Own Config 的逐笔终态是**追加式** API（`ModOwnConfig::ledger` →
+>   `OwnConfigLedger::outcome`），`OwnConfigStatus` 仍是 M1R3 三字段——
+>   本仓 fake 不依赖该 API，故无需同步字段。
+>
+> **本仓 `src/fake_host.rs` 的 reducer 已在工作树对齐上述宿主合同**（新
+> epoch 只推进、新轮整体重绑、异会话隔离、turn None→Some 绑定），并配
+> 反例；但这些测试**尚未**以 M1R4R SHA 跑过（rev 仍钉 M1R3）——见上文。
+>
+> **历史证据标注**：M1R2/M1R3 轮次记录的测试数（32 / 34 / 39 / 41 / 42）都是
+> 当时 **pinned SHA** 下的结果，属于历史证据，不得当作当前工作树或
+> M1R4R 的同步证明。M1R2 时绑定 `490be51f…`、M1R 时 `54708717…`；P0 阶段
+> 可移动的 sibling path 工作树已废弃（已实测破坏工作树源码后
+> `cargo test --locked` 照常全绿）。**禁止**指回旧树 `/home/skystar/Live2D-Ai`。
 
 ## 这是什么 / 不是什么
 
