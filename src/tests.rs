@@ -274,3 +274,82 @@ fn start_logs_the_effective_config() {
         "启动日志应带上生效配置：{lines:?}"
     );
 }
+// ─────────────────────────────────────────────────────────────────────────
+// D2（2026-11-25）：`unsafe_code` 收窄策略的**可失败**守卫。
+//
+// 裁决是「保留 deny、按文件收窄」，不是「整条删除」。这条测试把白名单钉死：
+// 谁想放宽，必须改 `ALLOWED_UNSAFE_FILES` 并在 PR 里说明——那一行 diff 就是评审点。
+// 它也让「顺手给某个普通文件加 `#![allow(unsafe_code)]`」立刻变红。
+// ─────────────────────────────────────────────────────────────────────────
+
+/// 允许写 `#![allow(unsafe_code)]` 的文件（与 `Cargo.toml` 的注释清单逐条对应）。
+const ALLOWED_UNSAFE_FILES: &[&str] = &["win32.rs", "window.rs", "hit.rs", "talk_win.rs"];
+
+/// 仓库内的 `src/*.rs` 清单（编译期嵌入，避免测试依赖运行期目录遍历）。
+fn src_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("lib.rs", include_str!("lib.rs")),
+        ("config.rs", include_str!("config.rs")),
+        ("spec.rs", include_str!("spec.rs")),
+        ("fake_host.rs", include_str!("fake_host.rs")),
+        ("tests.rs", include_str!("tests.rs")),
+    ]
+}
+
+/// 剥掉行注释：说明文字里会出现被禁止的标识符（本文件就是活例子）。
+fn strip_comments(src: &str) -> String {
+    src.lines()
+        .map(|l| match l.find("//") {
+            Some(i) if !l[..i].contains('"') => &l[..i],
+            _ => l,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn unsafe_allow_is_restricted_to_the_win32_boundary_files() {
+    let mut offenders = Vec::new();
+    for (name, src) in src_files() {
+        let code = strip_comments(src);
+        if !code.contains(concat!("allow(unsafe", "_code)")) {
+            continue;
+        }
+        if !ALLOWED_UNSAFE_FILES.contains(&name) {
+            offenders.push(name);
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "这些文件不在 un{} 白名单里却开了 allow(un{}_code)：{offenders:?}。\
+         授权范围只能是 Win32 绑定与窗口策略那几个文件（见 Cargo.toml 的 [lints.rust] 注释）",
+        "safe",
+        "safe"
+    );
+}
+
+#[test]
+fn crate_keeps_unsafe_deny_at_the_manifest_level() {
+    // deny 必须在 manifest 里保持：收窄是靠逐文件 allow，不是把 deny 改掉。
+    let manifest = include_str!("../Cargo.toml");
+    assert!(
+        manifest.contains(concat!("unsafe_code = ", "\"deny\"")),
+        "Cargo.toml 的 [lints.rust] unsafe_code 必须保持 deny——\
+         迁移带来的 unsafe 只允许用逐文件 allow 收窄，不得整条删除"
+    );
+}
+
+#[test]
+fn plain_logic_files_stay_unsafe_free() {
+    // 纯逻辑 / 配置 / 测试替身：一行 unsafe 都不许有。
+    for (name, src) in src_files() {
+        if ALLOWED_UNSAFE_FILES.contains(&name) {
+            continue;
+        }
+        // 本文件自己会提到这些标识符：剥注释 + 按空白拆词后只认真正的关键字用法。
+        let code = strip_comments(src);
+        let has_unsafe_block =
+            code.contains(concat!("unsafe", " {")) || code.contains(concat!("unsafe", " fn"));
+        assert!(!has_unsafe_block, "{name} 是纯逻辑文件，不得出现 unsafe");
+    }
+}
