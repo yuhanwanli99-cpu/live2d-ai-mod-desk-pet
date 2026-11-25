@@ -51,6 +51,8 @@
 //! `checkpoint/pre-d1-dormant` 拷回已删 crate。
 
 pub mod config;
+/// 桌宠窗子系统（D1 迁移 S2 起）：纯函数层已搬入，Win32 层随 S3。
+pub mod pet;
 pub mod spec;
 
 /// desk-pet 拆分 P0（2026-11-21）：fake host / fake UI driver 测试骨架
