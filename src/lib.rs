@@ -83,11 +83,11 @@ pub const DESCRIPTOR: ModDescriptor = ModDescriptor {
     api_version: MOD_API_VERSION,
 };
 
-/// `state_json.window.opened`：本版**恒为 `false`**（窗在宿主里，不在本 Mod）。
-pub const WINDOW_OPENED: bool = false;
-
-/// `state_json.window.reason`：窗由宿主线程持有。
-pub const WINDOW_REASON: &str = "host_window";
+/// `state_json.window.reason`：窗已开（`state_json.window.opened == true`）。
+pub const WINDOW_REASON_OPEN: &str = "mod_window";
+/// `state_json.window.reason`：本 Mod 已启用但窗没开——毛坯平台（非 Windows）、
+/// 宿主 HTTP 未就绪、或皮套包缺失。**如实报原因，不谎称已开**。
+pub const WINDOW_REASON_CLOSED: &str = "not_open";
 
 /// `desk-pet` 运行时：持有一份配置快照 + `voice_active` 布尔。
 ///
@@ -100,6 +100,8 @@ pub const WINDOW_REASON: &str = "host_window";
 pub struct DeskPetRuntime {
     services: ModServices,
     config: Arc<RwLock<DeskPetConfig>>,
+    /// 宿主交来的**原始** `mods.desk-pet.config` JSON（含 `skin` 等非四键字段）。
+    raw_config: serde_json::Value,
     /// `VoiceStarted` 置真、`VoiceEnded` / `shutdown` 置假。**不驱动嘴**。
     voice_active: bool,
     /// `start` 注册的 settings schema（单测与「已就绪」判定用）。
@@ -118,9 +120,19 @@ impl DeskPetRuntime {
 
     /// 用一份**已解析**的配置构造（宿主读 `mods.json` 后用这个）。
     pub fn with_config(services: ModServices, config: DeskPetConfig) -> Self {
+        Self::with_config_and_raw(services, config, serde_json::Value::Null)
+    }
+
+    /// 连同**原始** config JSON 一起构造（`skin` 等非四键字段从这里读）。
+    pub fn with_config_and_raw(
+        services: ModServices,
+        config: DeskPetConfig,
+        raw_config: serde_json::Value,
+    ) -> Self {
         Self {
             services,
             config: Arc::new(RwLock::new(config)),
+            raw_config,
             voice_active: false,
             registered: false,
             subscriptions: Vec::new(),
@@ -156,6 +168,16 @@ impl ModRuntime for DeskPetRuntime {
             self.subscriptions.push(registrar.subscribe(topic)?);
         }
         self.registered = true;
+
+        // S4：把宿主能力装进进程级槽（窗线程是独立 OS 线程，拿不到 &mut self）。
+        pet::caps::install(pet::caps::Caps::from_services(&self.services));
+        pet::caps::install_readiness(self.services.readiness.clone());
+        // say 走 say_tx（与宿主 SupervisorHandle::say 同一语义）。
+        let say_tx = self.services.say_tx.clone();
+        pet::caps::install_say(std::sync::Arc::new(move |text: String| say_tx.say(&text)));
+        // S4：运行期配置源（宿主已在 create 时把 config 交进来）。
+        pet::state::install(self.config(), &self.raw_config);
+
         let config = self.config();
         self.services.logger.info(&format!(
             "desk-pet Mod 已启动（hit={} opacity={} always_on_top={} height_ratio={}）",
@@ -164,6 +186,18 @@ impl ModRuntime for DeskPetRuntime {
             config.always_on_top,
             config.height_ratio
         ));
+
+        // S5：生命周期接管——启用即开窗。非 Windows 上如实说明（毛坯平台）。
+        match pet::runtime::spawn_pet_thread(config) {
+            Ok(()) => self.services.logger.info("desk-pet 窗线程已拉起"),
+            Err(e) => {
+                // 窗开不出来**不是** Mod 启动失败（旁路纪律：HTTP 服务继续），
+                // 但必须如实记 error，并让 state_json 的 reason 说真话。
+                self.services
+                    .logger
+                    .error(&format!("desk-pet 窗未打开：{e}"));
+            }
+        }
         Ok(())
     }
 
@@ -184,23 +218,70 @@ impl ModRuntime for DeskPetRuntime {
         Ok(())
     }
 
+    /// S5：停用即关窗（走现成的 `WM_CLOSE` 退出链，不新造停止协议）。
     fn shutdown(&mut self) -> Result<(), ModError> {
         self.voice_active = false;
         self.registered = false;
-        self.services.logger.info("desk-pet Mod 已关闭");
+        // 关窗失败不是停用失败：窗可能本来就不在（非 Windows / 开窗失败过）。
+        let closed = pet::runtime::close_pet();
+        self.services.logger.info(&format!(
+            "desk-pet Mod 已关闭（窗{}）",
+            if closed {
+                "已请求关闭"
+            } else {
+                "本来就没开"
+            }
+        ));
         Ok(())
     }
 
+    /// 运行时命令入口（S5）：`mode` = 「网页 ↔ 桌宠」切换。
+    ///
+    /// 参数形状与宿主原 `POST /api/v1/mods/desk-pet` 的 `action=command`
+    /// 一致：`{"mode": "web" | "pet"}`。少字段/坏值一律如实报错，
+    /// 不静默当成功。
+    fn command(
+        &mut self,
+        command: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, ModError> {
+        match command {
+            "mode" => {
+                let mode = args.get("mode").and_then(|v| v.as_str());
+                let outcome = pet::mode::apply_named(mode);
+                if outcome.ok {
+                    self.services
+                        .logger
+                        .info(&format!("desk-pet 模式切换为 {}", outcome.mode.as_str()));
+                    Ok(serde_json::json!({
+                        "mode": outcome.mode.as_str(),
+                        "window_opened": pet::runtime::is_running(),
+                    }))
+                } else {
+                    Err(ModError::Other(
+                        outcome.reason.unwrap_or_else(|| "模式切换失败".to_string()),
+                    ))
+                }
+            }
+            other => Err(ModError::UnsupportedCommand {
+                command: other.to_string(),
+            }),
+        }
+    }
+
     /// 只读快照：**不写盘、不走网络、不阻塞**（键集合见模块文档，单测锁死）。
+    ///
+    /// S5：`window.opened` 现在报**真实值**（窗线程活着 = true）。
     fn state_json(&mut self) -> Option<serde_json::Value> {
         let config = self.config();
+        let opened = pet::runtime::is_running();
         Some(serde_json::json!({
             "hit": config.hit.as_str(),
             "opacity": json_ratio(config.opacity),
             "always_on_top": config.always_on_top,
             "height_ratio": json_ratio(config.height_ratio),
             "voice_active": self.voice_active,
-            "window": window_state_json(WINDOW_OPENED),
+            "window": window_state_json(opened),
         }))
     }
 }
@@ -222,12 +303,14 @@ pub fn json_ratio(value: f32) -> serde_json::Value {
 
 /// `state_json.window` 段（`{"opened":…, "reason":…}`）。
 ///
-/// 抽成纯函数只为让「`opened` 恒 `false`、`reason` 恒 `host_window`」这条
-/// 合同有两处可断言（运行时快照与此处的单测）。
+/// **S5 迁移差异**：迁移前这里恒为 `false` + `host_window`（窗在宿主里，
+/// Mod 不持 HWND 也不查窗）。现在窗就在本 Mod 里，于是 `opened` 报真实值：
+/// 窗线程活着就是 `true`。`reason` 随之变成 `mod_window` / `not_open`——
+/// **不再有 `host_window` 这个值**，那条「如实说明窗在宿主手里」的假话到此为止。
 pub fn window_state_json(opened: bool) -> serde_json::Value {
     serde_json::json!({
         "opened": opened,
-        "reason": WINDOW_REASON,
+        "reason": if opened { WINDOW_REASON_OPEN } else { WINDOW_REASON_CLOSED },
     })
 }
 
@@ -250,9 +333,11 @@ impl ModFactory for DeskPetFactory {
         config: serde_json::Value,
     ) -> Result<Box<dyn ModRuntime>, ModError> {
         // 坏配置**不**是构造失败：from_json 只回落字段，不返回 Err。
-        Ok(Box::new(DeskPetRuntime::with_config(
+        // 原始 JSON 一并存下（`skin` 等非四键字段只从这里读）。
+        Ok(Box::new(DeskPetRuntime::with_config_and_raw(
             services,
             DeskPetConfig::from_json(&config),
+            config,
         )))
     }
 }

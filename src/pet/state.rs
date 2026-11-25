@@ -1,0 +1,110 @@
+//! 本 Mod 的运行期配置源（S4）：内存里的唯一一份，不再每次读 `mods.json`。
+//!
+//! # 为什么需要它
+//!
+//! 宿主时代 `runtime::current_config()` 与 `skin::ensure_loaded()` 各自
+//! `read_manifest(mods_path_for_web())` 读一次磁盘。搬进 Mod 后没有路径可读，
+//! 而且那样读本来就有个隐性问题：**磁盘与窗线程的内存状态是两份真相**。
+//!
+//! 现在只有一份：
+//!
+//! 1. 宿主在 `ModFactory::create(services, config)` 里把配置交进来 →
+//!    [`crate::DeskPetRuntime`] 存进 `Arc<RwLock<DeskPetConfig>>`；
+//! 2. 同一份 JSON 里的 `skin` 键由 [`install`] 记进本模块；
+//! 3. 菜单改配置时先改内存（[`publish`]），再经 `ModOwnConfig` 交给宿主落盘；
+//! 4. 窗线程与帧循环一律**只读内存**。
+//!
+//! 写盘失败不回滚内存——用户看到窗立刻变了，但下次启动会回到旧值；这时
+//! 菜单/换肤路径会记 warn（见 `manifest::submit`），不静默。
+
+use std::sync::{Mutex, OnceLock};
+
+use serde_json::Value;
+
+use crate::DeskPetConfig;
+
+struct Slot {
+    config: DeskPetConfig,
+    /// `mods.desk-pet.config.skin`；`None` = 出厂 `bai`。
+    skin: Option<String>,
+}
+
+static STATE: OnceLock<Mutex<Slot>> = OnceLock::new();
+
+fn slot() -> &'static Mutex<Slot> {
+    STATE.get_or_init(|| {
+        Mutex::new(Slot {
+            config: DeskPetConfig::default(),
+            skin: None,
+        })
+    })
+}
+
+fn with_slot<R>(f: impl FnOnce(&mut Slot) -> R) -> R {
+    match slot().lock() {
+        Ok(mut guard) => f(&mut guard),
+        // 窗线程里 panic 过的毒锁不该再传染给下一帧：取回内值继续用。
+        Err(poisoned) => f(&mut poisoned.into_inner()),
+    }
+}
+
+/// 启动时装一次（`ModRuntime::start` 调）：配置 + 皮肤都来自宿主交来的那段 JSON。
+pub fn install(config: DeskPetConfig, raw_config: &Value) {
+    let skin = super::manifest::skin_from_json(raw_config);
+    with_slot(|s| {
+        s.config = config;
+        s.skin = skin;
+    });
+}
+
+/// 当前配置（窗线程 / 帧循环读）。
+pub fn config() -> DeskPetConfig {
+    with_slot(|s| s.config)
+}
+
+/// 整份替换（菜单改完配置后调；**不写盘**——写盘由调用方走 `manifest`）。
+pub fn publish(config: DeskPetConfig) {
+    with_slot(|s| s.config = config);
+}
+
+/// 当前皮肤相对路径；`None` = 出厂 `bai`。
+pub fn skin() -> Option<String> {
+    with_slot(|s| s.skin.clone())
+}
+
+/// 记住新皮肤（换肤成功后调；写盘由调用方走 `manifest::save_skin`）。
+pub fn set_skin(rel: &str) {
+    with_slot(|s| s.skin = Some(rel.to_string()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn install_reads_config_and_skin_from_the_host_payload() {
+        install(
+            DeskPetConfig {
+                opacity: 0.5,
+                ..DeskPetConfig::default()
+            },
+            &json!({"hit": "through", "skin": "neko/runtime/neko.model3.json"}),
+        );
+        assert_eq!(config().opacity, 0.5);
+        assert_eq!(skin().as_deref(), Some("neko/runtime/neko.model3.json"));
+    }
+
+    #[test]
+    fn publish_and_set_skin_round_trip() {
+        install(DeskPetConfig::default(), &json!({}));
+        assert_eq!(skin(), None, "没有 skin 键 = 出厂 bai");
+        publish(DeskPetConfig {
+            hit: crate::config::HitMode::Through,
+            ..DeskPetConfig::default()
+        });
+        assert_eq!(config().hit, crate::config::HitMode::Through);
+        set_skin("x/y.model3.json");
+        assert_eq!(skin().as_deref(), Some("x/y.model3.json"));
+    }
+}

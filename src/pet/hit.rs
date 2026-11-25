@@ -6,8 +6,13 @@
 //! - `window`：整矩形吃鼠标（空像素也吃），只给调试。注意分层窗里 **alpha=0 的
 //!   像素由系统判为穿透**，所以帧循环会把帧 alpha 抬到 1（不可见）。
 //!
-//! **S2 只搬纯采样/判定**（`HitMap` / `Verdict` / `verdict`，Linux 单测真跑）。
-//! Win32 段（`WM_NCHITTEST` / 光标捕获 / 拖动）随 S3 搬入。
+//! 纯采样/判定（`HitMap` / `Verdict` / `verdict`）平台无关，Linux 单测真跑；
+//! Win32 段（`WM_NCHITTEST` / 光标捕获 / 拖动）只在 Windows 目标编译。
+
+// D2 白名单第 3 项：命中测试的 Windows 段确实需要裸调用 Win32
+// （`GetCursorPos` / `SetCapture` / `SetWindowPos` / `ReleaseCapture`）。
+// 授权范围只有这几个调用，纯采样与判定仍是安全 Rust。
+#![allow(unsafe_code)]
 
 use l2d::renderer::RgbaFrame;
 
@@ -92,6 +97,218 @@ pub fn verdict(mode: HitMode, map: Option<&HitMap>, cx: i32, cy: i32, dragging: 
         },
     }
 }
+
+#[cfg(windows)]
+mod platform {
+    //! Win32 段：状态、`WM_NCHITTEST` / 左键拖动。
+    use std::sync::Mutex;
+
+    use super::super::win32::*;
+    use super::{HitMap, Verdict, verdict};
+    use crate::config::{DeskPetConfig, HitMode};
+
+    /// 窗线程的状态（只有 `desk-pet` 线程读写：窗口过程与帧循环同线程）。
+    struct State {
+        mode: HitMode,
+        map: HitMap,
+        /// 窗左上角在屏幕上的位置（像素）；`UpdateLayeredWindow` 的 `pptDst` 用它。
+        origin: Point,
+        dragging: bool,
+        cursor_start: Point,
+        origin_start: Point,
+    }
+
+    /// 全局唯一的一扇窗：`Option` 在 `install` 之前是 `None`（此时任何消息都按
+    /// 「穿透」处理，最保守）。用 `Mutex` 而不是 `static mut`：窗口过程是
+    /// `unsafe extern`，这里不想再欠一笔别名安全。
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+        match STATE.lock() {
+            Ok(mut guard) => guard.as_mut().map(f),
+            // 窗口线程里 panic 过的毒锁不该再传染给下一帧：取回内值继续用。
+            Err(poisoned) => poisoned.into_inner().as_mut().map(f),
+        }
+    }
+
+    /// 建窗后立刻装一次（命中模式 + 初始位置）。
+    pub fn install(config: DeskPetConfig, origin: Point) {
+        let state = State {
+            mode: config.hit,
+            map: HitMap::new(),
+            origin,
+            dragging: false,
+            cursor_start: Point::default(),
+            origin_start: origin,
+        };
+        match STATE.lock() {
+            Ok(mut guard) => *guard = Some(state),
+            Err(poisoned) => *poisoned.into_inner() = Some(state),
+        }
+    }
+
+    /// 每帧把最新 alpha 采样交进来（命中测试读的永远是「最近一帧」）。
+    pub fn refresh_map(frame: &l2d::renderer::RgbaFrame) {
+        with_state(|state| state.map.refresh(frame));
+    }
+
+    /// 当前窗左上角（屏幕像素）。窗口创建后到 `install` 之前返回 `(0,0)`。
+    pub fn origin() -> Point {
+        with_state(|state| state.origin).unwrap_or_default()
+    }
+
+    /// 窗口过程里的鼠标消息；`Some(_)` = 已处理，`None` = 交回 `DefWindowProcW`。
+    pub fn handle(hwnd: Hwnd, message: u32, lparam: Lparam) -> Option<Lresult> {
+        match message {
+            WM_NCHITTEST => Some(nchittest(lparam)),
+            WM_LBUTTONDOWN => Some(start_drag(hwnd)),
+            WM_MOUSEMOVE => Some(drag_move(hwnd)),
+            WM_LBUTTONUP => Some(stop_drag()),
+            // 右键：不进 start_drag、不进 talk 状态机（既不拖拽也不录音）。
+            WM_RBUTTONDOWN => Some(0),
+            WM_RBUTTONUP => {
+                // 与 WM_NCHITTEST 不同：这里 lparam 是**客户区**坐标，别减 origin。
+                let cx = (lparam & 0xFFFF) as i16 as i32;
+                let cy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                // 先取锁判命中、释放锁之后再弹菜单：TrackPopupMenu 是模态，
+                // 会重入窗口过程，持锁进菜单会自锁。
+                let on_pet = with_state(|state| {
+                    let map = if state.map.is_empty() {
+                        None
+                    } else {
+                        Some(&state.map)
+                    };
+                    verdict(state.mode, map, cx, cy, false)
+                }) == Some(Verdict::Client);
+                Some(super::super::menu::show(hwnd, cx, cy, on_pet))
+            }
+            WM_CAPTURECHANGED => {
+                // 捕获被别人抢走（例如调试器/输入法）：就当松手，别让窗卡在拖动态。
+                stop_drag();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// `WM_NCHITTEST`：`lparam` 是**屏幕**坐标（两个 16 位有符号量）。
+    fn nchittest(lparam: Lparam) -> Lresult {
+        let screen_x = (lparam & 0xFFFF) as i16 as i32;
+        let screen_y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+        let verdict = with_state(|state| {
+            let map = if state.map.is_empty() {
+                None
+            } else {
+                Some(&state.map)
+            };
+            verdict(
+                state.mode,
+                map,
+                screen_x - state.origin.x,
+                screen_y - state.origin.y,
+                state.dragging,
+            )
+        })
+        .unwrap_or(Verdict::Transparent);
+        match verdict {
+            Verdict::Client => HTCLIENT,
+            Verdict::Transparent => HTTRANSPARENT,
+        }
+    }
+
+    fn cursor_pos() -> Point {
+        let mut point = Point::default();
+        // SAFETY: GetCursorPos 只写本栈上 8 字节的 POINT；失败时点保持 (0,0)。
+        unsafe { GetCursorPos(&mut point) };
+        point
+    }
+
+    /// 左键按下：只有「不是在整窗穿透模式」才拖（`through` 根本收不到消息，双保险）。
+    fn start_drag(hwnd: Hwnd) -> Lresult {
+        let started = with_state(|state| {
+            if state.mode == HitMode::Through {
+                return false;
+            }
+            let cursor = cursor_pos();
+            state.cursor_start = cursor;
+            state.origin_start = state.origin;
+            state.dragging = true;
+            true
+        })
+        .unwrap_or(false);
+        if started {
+            // 按下即记时；是否录音由 talk.rs 的 300 ms / 8 像素状态机决定。
+            // 拖拽行为一字不改（下面 SetCapture 照旧）。
+            super::super::talk::on_down();
+            // SAFETY: 捕获本线程创建的窗；失败也只是拖不动，不影响其它路径。
+            unsafe { SetCapture(hwnd) };
+            let origin = origin();
+            tracing::info!(target: "desk_pet", x = origin.x, y = origin.y, "开始拖动宠物窗");
+        }
+        0
+    }
+
+    /// 拖动中：按「光标相对按下点的位移」移动窗，并更新窗原点。
+    fn drag_move(hwnd: Hwnd) -> Lresult {
+        let moved = with_state(|state| {
+            if !state.dragging {
+                return None;
+            }
+            let cursor = cursor_pos();
+            let dx = cursor.x - state.cursor_start.x;
+            let dy = cursor.y - state.cursor_start.y;
+            // 相对按下点的位移交给按住说话状态机：>8 px 归拖拽、不录音。
+            super::super::talk::on_move(dx, dy);
+            let x = state.origin_start.x + dx;
+            let y = state.origin_start.y + dy;
+            if x == state.origin.x && y == state.origin.y {
+                return None;
+            }
+            state.origin = Point { x, y };
+            Some((x, y))
+        })
+        .flatten();
+        if let Some((x, y)) = moved {
+            // 只挪位置：尺寸不变、z 序不变（SWP_NOZORDER 让 HWND_TOPMOST 只用于占位）、
+            // 不抢焦点（SWP_NOACTIVATE）。
+            // SAFETY: hwnd 是本线程的窗；swp 参数全是常量。
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        }
+        0
+    }
+
+    /// 松手（或捕获丢失）：结束拖动并还掉捕获。
+    fn stop_drag() -> Lresult {
+        let was_dragging = with_state(|state| {
+            let was = state.dragging;
+            state.dragging = false;
+            was
+        })
+        .unwrap_or(false);
+        if was_dragging {
+            // 松手：短按 / 拖拽 / 有效按住说话在这里分界（拖拽语义不变）。
+            super::super::talk::on_up();
+            // SAFETY: ReleaseCapture 只影响本线程的捕获状态；没捕获时返回 0。
+            unsafe { ReleaseCapture() };
+            let origin = origin();
+            tracing::info!(target: "desk_pet", x = origin.x, y = origin.y, "宠物窗拖动结束（松手位置即新位置）");
+        }
+        0
+    }
+}
+
+#[cfg(windows)]
+pub use platform::{handle, install, origin, refresh_map};
 
 #[cfg(test)]
 mod tests {

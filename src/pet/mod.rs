@@ -37,12 +37,42 @@
 
 use l2d::renderer::RgbaFrame;
 
+/// 窗线程 ↔ 宿主的唯一接线点。
+pub(crate) mod bridge;
 /// 气泡状态机与矩形填充（纯判定段）。
 pub(crate) mod bubble;
 /// 气泡几何（DPI 缩放、双泡堆叠、bbox 定位）。
 mod bubble_layout;
+/// 宿主能力接缝（S4）：playback / speech / catalog / own-config / launcher。
+pub(crate) mod caps;
 /// OBS 捕获：透明 / 绿幕 DIB 合成（纯函数段）。
 mod capture;
+/// 简易会话框（仅 Windows）。
+#[cfg(windows)]
+mod chat;
+/// 窗线程每帧编排（仅 Windows）。
+#[cfg(windows)]
+mod companion;
+/// `mods.desk-pet.config` 的写回（S4 起走宿主 ModOwnConfig）。
+pub(crate) mod manifest;
+/// 六组右键菜单（仅 Windows）。
+#[cfg(windows)]
+mod menu;
+/// 「先进网页，再切桌宠」的模式切换。
+pub(crate) mod mode;
+/// 窗线程与 HWND 槽（非 Windows 也编译：`start`/`shutdown` 要如实报「仅 Windows」）。
+pub(crate) mod runtime;
+/// 换肤（S4 起走宿主 ModModelCatalog）。
+pub(crate) mod skin;
+/// 运行期配置源（S4）：内存里的唯一一份，不再每次读 mods.json。
+pub(crate) mod state;
+/// Win32 裸绑定（仅 Windows）。
+#[cfg(windows)]
+mod win32;
+/// Win32 窗口策略（仅 Windows）。
+#[cfg(windows)]
+mod window;
+
 /// 简易会话框的历史（与气泡省略策略分离）。
 mod chat_history;
 /// 简易会话框的跨平台放置。

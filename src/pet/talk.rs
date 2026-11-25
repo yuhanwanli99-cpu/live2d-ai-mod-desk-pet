@@ -221,9 +221,15 @@ pub struct Notice {
     pub ttl: Duration,
 }
 
-// Win32 麦克风流、ASR worker（`talk_win.rs`）随 S3/S4 搬入：
-// S3 搬 `cpal` 输入流与消息钩子；S4 把 `deepseek::transcribe` 换成宿主能力
-// `ModSpeechRecognizer`（密钥留宿主）。
+/// Win32 麦克风流与 ASR worker（仅 Windows；`super` 是 `talk`，故挂在这里）。
+///
+/// 识别走宿主能力 `ModSpeechRecognizer`（密钥 / URL / 超时全留宿主）。
+#[cfg(windows)]
+#[path = "talk_win.rs"]
+mod platform;
+
+#[cfg(windows)]
+pub use platform::{on_down, on_move, on_up, poll};
 
 #[cfg(test)]
 #[path = "talk_tests.rs"]

@@ -176,16 +176,33 @@ fn state_json_uses_the_locked_key_set() {
     assert_eq!(window_keys, vec!["opened", "reason"]);
 }
 
+/// **S5 反转了这条断言的方向。**
+///
+/// 迁移前本仓不持 HWND，于是 `state_json` 恒报 `opened: false` +
+/// `reason: "host_window"`——那是**如实**的，因为窗确实在宿主手里。
+/// 现在窗搬进本 Mod 了，同一个字段必须报**真实**窗态：
+///
+/// - 窗线程没起来（测试环境 / 非 Windows）⇒ `false` + `"not_open"`；
+/// - 窗开着 ⇒ `true` + `"mod_window"`。
+///
+/// `"host_window"` 这个值**不再存在**——留着它就是留着那句假话。
 #[test]
-fn state_json_never_claims_the_window_is_open_and_says_host_window() {
+fn state_json_reports_the_real_window_state_not_a_placeholder() {
     let mut rt = started_runtime(json!({}));
     let snapshot = state(&mut rt);
+    // 单测里没有真窗（也不该去开），所以如实报未打开。
     assert_eq!(snapshot["window"]["opened"], json!(false));
-    assert_eq!(snapshot["window"]["reason"], json!("host_window"));
-    assert_eq!(snapshot["window"]["reason"], json!(WINDOW_REASON));
-    // 纯函数那条路同样只能报 host_window。
-    assert_eq!(window_state_json(true)["reason"], json!(WINDOW_REASON));
+    assert_eq!(snapshot["window"]["reason"], json!(WINDOW_REASON_CLOSED));
+    // 纯函数那条路：两个方向都要对，且**绝不**再出现 host_window。
+    assert_eq!(window_state_json(false)["opened"], json!(false));
+    assert_eq!(
+        window_state_json(false)["reason"],
+        json!(WINDOW_REASON_CLOSED)
+    );
     assert_eq!(window_state_json(true)["opened"], json!(true));
+    assert_eq!(window_state_json(true)["reason"], json!(WINDOW_REASON_OPEN));
+    assert_ne!(WINDOW_REASON_OPEN, "host_window");
+    assert_ne!(WINDOW_REASON_CLOSED, "host_window");
 }
 
 #[test]
@@ -283,9 +300,36 @@ fn start_logs_the_effective_config() {
 // ─────────────────────────────────────────────────────────────────────────
 
 /// 允许写 `#![allow(unsafe_code)]` 的文件（与 `Cargo.toml` 的注释清单逐条对应）。
-const ALLOWED_UNSAFE_FILES: &[&str] = &["win32.rs", "window.rs", "hit.rs", "talk_win.rs"];
+///
+/// **S3 补齐（2026-11-25）**：迁移把 5 个 Windows 边界文件带进来了，它们也都
+/// 需要裸调用（GDI 文字栅格 `bubble_text`、会话框 `chat`、右键菜单 `menu`、
+/// 帧编排 `companion`、HWND 槽 `runtime`）。守卫第一次扩展到 `src/pet/`
+/// 时就把这 5 个**抓了出来**——原来那份名单是按「宿主时代的四个文件」写的，
+/// 不完整。这不是放宽，是补全：每一行都有对应的 Windows API 调用理由。
+const ALLOWED_UNSAFE_FILES: &[&str] = &[
+    // 宿主时代就在名单里的四个（顶层残留，S6 删除）
+    "win32.rs",
+    "window.rs",
+    "hit.rs",
+    "talk_win.rs",
+    // 迁移后的实际位置
+    "pet/win32.rs",
+    "pet/window.rs",
+    "pet/hit.rs",
+    "pet/talk_win.rs",
+    // S3 补齐：同样是 Win32 边界，只是当初那四个名字没覆盖到
+    "pet/bubble_text.rs",
+    "pet/chat.rs",
+    "pet/menu.rs",
+    "pet/companion.rs",
+    "pet/runtime.rs",
+];
 
-/// 仓库内的 `src/*.rs` 清单（编译期嵌入，避免测试依赖运行期目录遍历）。
+/// 仓库内的全部 `src/**/*.rs` 清单（编译期嵌入，避免测试依赖运行期目录遍历）。
+///
+/// **S2 起必须覆盖 `src/pet/`**：那是桌宠窗代码的新家。守卫只扫顶层文件时，
+/// 谁往 `src/pet/` 里塞一个 `#![allow(unsafe_code)]` 都不会变红——那等于白设。
+/// 新增文件记得往这里加一行（`include_str!` 缺失会在编译期就报错，不会静默漏掉）。
 fn src_files() -> Vec<(&'static str, &'static str)> {
     vec![
         ("lib.rs", include_str!("lib.rs")),
@@ -293,6 +337,37 @@ fn src_files() -> Vec<(&'static str, &'static str)> {
         ("spec.rs", include_str!("spec.rs")),
         ("fake_host.rs", include_str!("fake_host.rs")),
         ("tests.rs", include_str!("tests.rs")),
+        // ── src/pet/（D1 迁移） ──
+        ("pet/mod.rs", include_str!("pet/mod.rs")),
+        ("pet/bridge.rs", include_str!("pet/bridge.rs")),
+        ("pet/bubble.rs", include_str!("pet/bubble.rs")),
+        ("pet/bubble_layout.rs", include_str!("pet/bubble_layout.rs")),
+        ("pet/bubble_text.rs", include_str!("pet/bubble_text.rs")),
+        ("pet/bubble_tests.rs", include_str!("pet/bubble_tests.rs")),
+        ("pet/caps.rs", include_str!("pet/caps.rs")),
+        ("pet/capture.rs", include_str!("pet/capture.rs")),
+        ("pet/chat.rs", include_str!("pet/chat.rs")),
+        ("pet/chat_history.rs", include_str!("pet/chat_history.rs")),
+        ("pet/chat_layout.rs", include_str!("pet/chat_layout.rs")),
+        ("pet/companion.rs", include_str!("pet/companion.rs")),
+        ("pet/hit.rs", include_str!("pet/hit.rs")),
+        ("pet/live.rs", include_str!("pet/live.rs")),
+        ("pet/manifest.rs", include_str!("pet/manifest.rs")),
+        ("pet/menu.rs", include_str!("pet/menu.rs")),
+        ("pet/menu_state.rs", include_str!("pet/menu_state.rs")),
+        (
+            "pet/menu_state_tests.rs",
+            include_str!("pet/menu_state_tests.rs"),
+        ),
+        ("pet/mode.rs", include_str!("pet/mode.rs")),
+        ("pet/runtime.rs", include_str!("pet/runtime.rs")),
+        ("pet/skin.rs", include_str!("pet/skin.rs")),
+        ("pet/state.rs", include_str!("pet/state.rs")),
+        ("pet/talk.rs", include_str!("pet/talk.rs")),
+        ("pet/talk_tests.rs", include_str!("pet/talk_tests.rs")),
+        ("pet/talk_win.rs", include_str!("pet/talk_win.rs")),
+        ("pet/win32.rs", include_str!("pet/win32.rs")),
+        ("pet/window.rs", include_str!("pet/window.rs")),
     ]
 }
 

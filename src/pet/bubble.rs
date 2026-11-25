@@ -25,6 +25,8 @@ pub const TEXT_ONLY_TTL: Duration = Duration::from_secs(4);
 pub const PLAYING_MAX_TTL: Duration = Duration::from_secs(120);
 /// 圆角矩形底色：浅色、**直通 alpha**；A=238 ≥ `ALPHA_HIT_THRESHOLD`。
 const BG: [u8; 4] = [250, 250, 252, 238];
+/// 深色字（`bubble_text` 的 GDI 栅格取这一色）。
+pub(crate) const INK: [u8; 3] = [32, 34, 40];
 
 /// 超过安全字符上限才省略；空串 / 纯空白一律返回空串（不画）。
 #[must_use]
@@ -202,6 +204,134 @@ pub fn paint_background(frame: &mut RgbaFrame, rect: BubbleRect, radius: i32) {
                 frame.pixels[idx..idx + 4].copy_from_slice(&BG);
             }
         }
+    }
+}
+
+/// Windows 文字 GDI 栅格（只在 Windows 编译；由本文件以 `#[path]` 加载，于是
+/// 它的 `super` 是 `bubble` 而不是 `pet`）。
+#[cfg(windows)]
+#[path = "bubble_text.rs"]
+mod text;
+
+/// 同一句、同一 DPI 与同一可用宽度只测量一次；蒙版只在文字或尺寸变化时重画。
+/// 位置不参与蒙版键，因此角色 bbox 每帧移动会挪泡，但不会重复栅格化。
+#[cfg(windows)]
+pub struct TextCache {
+    rendered: String,
+    dpi: u32,
+    max_w: i32,
+    max_h: i32,
+    size: (i32, i32),
+    raster_size: Option<(i32, i32)>,
+    mask: Option<text::TextMask>,
+}
+
+#[cfg(windows)]
+impl TextCache {
+    pub fn new() -> Self {
+        Self {
+            rendered: String::new(),
+            dpi: 0,
+            max_w: 0,
+            max_h: 0,
+            size: (1, 1),
+            raster_size: None,
+            mask: None,
+        }
+    }
+
+    pub fn measure(
+        &mut self,
+        shown: &str,
+        max_w: i32,
+        max_h: i32,
+        dpi: u32,
+        metrics: super::bubble_layout::DpiMetrics,
+    ) -> (i32, i32) {
+        if self.rendered != shown || self.dpi != dpi || self.max_w != max_w || self.max_h != max_h {
+            self.rendered = shown.to_string();
+            self.dpi = dpi;
+            self.max_w = max_w;
+            self.max_h = max_h;
+            let measured = text::measure(shown, max_w, max_h, dpi);
+            if measured.is_none() {
+                tracing::warn!(target: "desk_pet", "气泡文字测量失败，使用可见降级尺寸");
+            }
+            self.size = measured.unwrap_or_else(|| {
+                super::bubble_layout::fallback_size(shown, max_w, max_h, metrics)
+            });
+            self.raster_size = None;
+            self.mask = None;
+        }
+        self.size
+    }
+
+    fn place_at(&mut self, shown: &str, rect: BubbleRect, dpi: u32) {
+        let size = (rect.w, rect.h);
+        if self.raster_size != Some(size) {
+            self.raster_size = Some(size);
+            self.mask = text::rasterize(shown, rect.w as u32, rect.h as u32, dpi);
+            if self.mask.is_none() {
+                tracing::warn!(target: "desk_pet", "气泡文字栅格失败（只画底色，不关 HTTP）");
+            }
+        }
+    }
+
+    pub fn mask(&self) -> Option<&text::TextMask> {
+        self.mask.as_ref()
+    }
+}
+
+#[cfg(windows)]
+fn paint_one(
+    frame: &mut RgbaFrame,
+    shown: &str,
+    rect: BubbleRect,
+    cache: &mut TextCache,
+    dpi: u32,
+    metrics: super::bubble_layout::DpiMetrics,
+) {
+    cache.place_at(shown, rect, dpi);
+    paint_background(frame, rect, metrics.radius);
+    if let Some(mask) = cache.mask() {
+        text::paint(frame, rect, mask);
+    }
+}
+
+/// 每帧重读角色 bbox，并按两块各自的实测高堆叠。
+#[cfg(windows)]
+pub fn overlay_pair(
+    frame: &mut RgbaFrame,
+    state: &BubbleState,
+    ai_cache: &mut TextCache,
+    user_cache: &mut TextCache,
+    show_user: bool,
+    show_ai: bool,
+    dpi: u32,
+) {
+    let ai = if show_ai { state.text() } else { None };
+    let user = if show_user { state.user_text() } else { None };
+    if ai.is_none() && user.is_none() {
+        return;
+    }
+    let metrics = super::bubble_layout::DpiMetrics::new(dpi);
+    let max_w = metrics.max_bubble_width(frame.width as i32);
+    let max_h = metrics.max_bubble_height(frame.height as i32);
+    let ai_size = ai.map(|shown| ai_cache.measure(shown, max_w, max_h, dpi, metrics));
+    let user_size = user.map(|shown| user_cache.measure(shown, max_w, max_h, dpi, metrics));
+    let placed = super::bubble_layout::place_pair(
+        frame.width as i32,
+        frame.height as i32,
+        frame.visible_bbox(),
+        ai_size,
+        user_size,
+        metrics,
+    );
+    if let (Some(shown), Some(rect)) = (ai, placed.ai) {
+        paint_one(frame, shown, rect, ai_cache, dpi, metrics);
+    }
+    if let (Some(shown), Some(rect)) = (user, placed.user) {
+        paint_one(frame, shown, rect, user_cache, dpi, metrics);
     }
 }
 

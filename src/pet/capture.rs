@@ -89,8 +89,18 @@ pub fn source_constant_alpha(opacity: f32, chroma: ChromaMode) -> u8 {
     }
 }
 
-// `blend_function`（依赖 `win32::BlendFunction`）随 S3 搬入——`win32` 模块在
-// 那一层才有。S2 只搬与平台无关的 DIB 合成判定。
+/// 透明模式保留旧的 constant opacity；绿幕必须为 1，避免 OBS 收到半透明绿底。
+///
+/// 分层窗的 `BLENDFUNCTION`（Win32 值对象，仅 Windows 目标）。
+#[cfg(windows)]
+pub fn blend_function(opacity: f32, chroma: ChromaMode) -> super::win32::BlendFunction {
+    super::win32::BlendFunction {
+        blend_op: super::win32::AC_SRC_OVER,
+        blend_flags: 0,
+        source_constant_alpha: source_constant_alpha(opacity, chroma),
+        alpha_format: super::win32::AC_SRC_ALPHA,
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -4,7 +4,7 @@
 //! `mods.desk-pet.config`，下次开窗还在。整窗穿透不放进菜单：打开之后
 //! 右键点不到角色，只能靠网页上的按钮回来。
 //!
-//! **S2 迁移差异**：原宿主用 `desk_pet/config.rs` 的 `PetConfig`，本 crate 用
+//! **S2 迁移差异**：原宿主用 `desk_pet/config.rs` 的 `DeskPetConfig`，本 crate 用
 //! `crate::config::DeskPetConfig`——同一张表（四键 / 同缺省 / 同边界），不再有
 //! 第二个配置类型。
 
