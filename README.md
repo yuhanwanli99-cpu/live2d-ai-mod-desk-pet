@@ -10,11 +10,15 @@
 > **拆分进行中（2026-11-21，计划 `plan/PLAN-desk-pet-frontend-split-2026-11-21.md`）**：
 > 本仓正在承接原生前端（P2，D1 尚未启动）。
 >
-> **依赖绑定（事实，不含推断）**：`Cargo.toml` 以 **full SHA git 绑定**主仓契约层：
-> `live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "8282f882e01db4f5c2339146d7b4663cf6971685" }`
-> —— 即 **M1R3** 提交。因此 `cargo test --locked` 的绿灯只证明「本仓当前
-> 工作树 + M1R3 契约」，**不**证明 M1R4 / M1R4R 的工作树改动。M 仓后续
-> 合同提交必须先提交拿 full SHA，再显式 bump 本仓 rev（待授权）。
+> **依赖绑定（事实，不含推断）**：`Cargo.toml` 以 **full SHA git 绑定**主仓契约层与
+> `l2d`，两者同钉一个 rev：
+> `rev = "3a92b002e5b469e2cc11147faa6fab14c65cc07e"`——即 **D4 收口**提交
+> （`refactor(desk-pet)!: D4 主链事件不再携带 turn`）。
+>
+> 迁移历史 pin：M1R `54708717…` → M1R2 `490be51f…` → M1R3 `8282f882…` →
+> **D4 `3a92b002…`（当前）**。每次 bump 都是显式动作，`cargo test --locked`
+> 的绿灯只证明「本仓工作树 + 该 SHA」，**不**证明主仓工作树未提交改动。
+> M 仓后续合同提交必须先提交拿 full SHA，再显式 bump 本仓 rev。
 >
 > **M1R4R 待绑定的宿主合同变化**（M 仓工作区改动，未提交）：
 > - 快照单调权威**由宿主保证**：旧 epoch / 同 epoch 旧 turn / 显式异会话
@@ -48,13 +52,19 @@
 
 **不是**：
 
-- **窗口不在本仓库**。透传窗（Win32 + `OffscreenRenderer` + 帧循环）仍在主仓
-  `crates/live2d-ai-desktop/src/desk_pet/`。原因：主仓缺省工厂表是空的，
-  只有把窗留在宿主，缺省二进制才能用命令行 `--desk-pet` 开窗（双引号双击与
-  `--web` 行为不变）；
-- **不链 Win32 / wgpu / `OffscreenRenderer` / `user32`**，不依赖
-  `live2d-ai-desktop` 或 `l2d`；依赖方向只有「Mod → 主仓 `live2d-ai-mod-system`」。
-  连 `live2d-ai-runtime` 都用不到——本 Mod 不读密钥、不读 `.env`、不发网络请求；
+- **窗口代码尚未搬完**（迁移中，见下节「迁移进度」）。透传窗（Win32 +
+  `OffscreenRenderer` + 帧循环）**当前仍在**主仓
+  `crates/live2d-ai-desktop/src/desk_pet/`；本仓已具备搬入它所需的依赖与
+  `unsafe` 策略（S1），纯函数层正在搬入（S2）。搬完后宿主侧那条
+  `--desk-pet` 命令行分支随之删除；
+- **依赖 `l2d` 与 `cpal`（S1 起）**：`l2d` 提供 `OffscreenRenderer` /
+  `RgbaFrame` / `ModelPackage`（经 `ayagami-render` 拉进 `wgpu` 29），
+  `cpal` 提供按住说话的**麦克风输入**流。依赖方向仍是「Mod → 主仓 crate」，
+  **不**依赖 `live2d-ai-desktop`（不反向依赖宿主二进制）。
+  **仍不依赖 `live2d-ai-runtime`**：现宿主代码里 `talk_win.rs` 直接调
+  `live2d_ai_runtime::asr::deepseek`，但 S4 会把 ASR 换成宿主能力
+  `ModSpeechRecognizer`（密钥 / URL / 超时全留宿主），届时那条边由能力句柄
+  替代——本仓**不**读密钥、不读 `.env`、不发网络请求这一条不变；
 - **不是表演核心**：不调用 LLM、不写 `[llm]` / `[tts]`、不接
   `ModServices.action_tx`（仍休眠）、不画皮套、不做口型。口型仍在 wasm 的音频时钟里，
   `voice_active` 只是给设置页看的布尔，**不驱动嘴**；
@@ -99,6 +109,26 @@ JSON 住在 `mods.json` 的 `mods.desk-pet.config`，**不回流** `live2d-ai.to
   窗开没开看宿主日志 `target: "desk_pet"`。
 
 没有 secret 字段；`state_json` 不写盘、不走网络。
+
+## 迁移进度（S0–S7，2026-11-25 起）
+
+按 `docs/audit/2026-11-24-desk-pet-mod-boundary/DESIGN-desk-pet-migration.md` §7 执行。
+每步独立验收，写在这里的是**已做到的事实**，未做的明确写未做。
+
+| 步 | 内容 | 状态 |
+| --- | --- | --- |
+| S0 | 冻结基线（行数 / 测试数 / HEAD） | ✅ companion `3a92b002`：`desk_pet/` 26 文件 / 6,932 行 / 91 条 `#[test]` |
+| S1 | 本仓加 `l2d` + `cpal` 依赖；收窄 `unsafe` 策略 | ✅ `Cargo.lock` 14 → **327** package；`cargo check --offline` = 0；**Windows 交叉编译 `--target x86_64-pc-windows-gnu` = 0**（这解掉了设计文档 U1 那条未核实项） |
+| S2 | 搬纯函数层 | ⏳ 进行中 |
+| S3 | 搬 Win32 绑定层 | 待做 |
+| S4 | 换驱动（`FrontendEvents` / `ModModelCatalog` / `ModPlayback` / `ModSpeechRecognizer` / `ModOwnConfig`） | 待做 |
+| S5 | 生命周期接进 `ModRuntime` | 待做 |
+| S6 | 宿主侧拆除（删 `desk_pet/`、`--desk-pet`） | 待做 |
+| S7 | 打包链路 bump | 待做 |
+
+**系统依赖（S1 新增）**：Linux 上 `cpal` 走 ALSA，需 `libasound2-dev`；`l2d` 经
+`ayagami-render` 需要 `pkg-config`。首次构建会拉 `wgpu` / `winit` /
+`ayagami-render` 一整条链，墙钟明显长于原来的 14 package。
 
 ## 挂回主仓（维护者手动，**没有动态加载器**）
 

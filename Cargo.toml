@@ -17,8 +17,29 @@ authors = ["Sakura Motion Project"]
 # CORE_CONTRACT_SHA 导出流程落地后再改指统一导出路径。
 # **禁止**指回旧树 /home/skystar/Live2D-Ai。
 [dependencies]
-live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "8282f882e01db4f5c2339146d7b4663cf6971685" }
+live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "3a92b002e5b469e2cc11147faa6fab14c65cc07e" }
 serde_json = "1"
+# S1（2026-11-25，D1 迁移）：窗代码进本仓后新增的两条直接依赖。
+#
+# - `l2d`：窗要自己画皮套（`OffscreenRenderer` / `RgbaFrame` /
+#   `ModelPackage` / `LoadedModel`）。它经 `ayagami-render` 拉进 `wgpu` 29，
+#   是本仓依赖图的绝大多数体量（`Cargo.lock` 从 14 个 package 涨到 ~320，
+#   见 docs/audit/2026-11-24-desk-pet-mod-boundary/DESIGN-desk-pet-migration.md §5.4）。
+# - `cpal`：按住说话的**麦克风输入**流（`talk_win.rs`）。输出侧仍由宿主
+#   注入快照（`ModPlayback`），本仓**不新起播放器**。
+#
+# 刻意**不加** `live2d-ai-runtime`：现宿主代码里 `talk_win.rs` 直接调
+# `live2d_ai_runtime::asr::deepseek`，但 S4 会把 ASR 换成宿主能力
+# `ModSpeechRecognizer`（密钥 / URL / 超时全留宿主），届时这条边自然消失。
+# S1 先不加，避免把「本 Mod 读密钥」这条错误依赖方向钉进 manifest。
+#
+# Linux 上 `cpal` 走 ALSA，需要 `libasound2-dev`（宿主 desktop crate 早已需要）。
+l2d = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "3a92b002e5b469e2cc11147faa6fab14c65cc07e" }
+cpal = "0.18"
+# `tracing`：窗侧日志沿用宿主那套 `tracing::error!(target: "desk_pet", …)` 纪律
+# （原 `desk_pet/` 就在宿主 crate 里用着它）。`target: "desk_pet"` 保持不变，
+# 用户按日志排障时那条查询照旧有效。
+tracing = "0.1"
 
 # D2（2026-11-25 维护者裁决）：`unsafe_code` 保持 **deny**，不整条删除。
 #
