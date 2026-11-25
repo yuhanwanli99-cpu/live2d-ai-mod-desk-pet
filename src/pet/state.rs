@@ -82,8 +82,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// **这两条都读写进程级全局态，必须串行。**
+    ///
+    /// 曾是真实竞态（2026-11-25 自查发现）：`publish_and_set_skin_round_trip`
+    /// 在中途断言 `skin() == None`，而 `install_reads_config...` 恰好在此刻
+    /// `install` 了带 skin 的 payload，于是前者读到 `Some("neko/...")` 失败。
+    /// 40 次全量里有 2 次复现——典型「单跑必过、全量偶发」。
+    ///
+    /// 用 `crate::pet::test_guard()` 串行化（与 `menu_state` 测试同一把锁）。
     #[test]
     fn install_reads_config_and_skin_from_the_host_payload() {
+        let _guard = crate::pet::test_guard();
         install(
             DeskPetConfig {
                 opacity: 0.5,
@@ -97,6 +106,7 @@ mod tests {
 
     #[test]
     fn publish_and_set_skin_round_trip() {
+        let _guard = crate::pet::test_guard();
         install(DeskPetConfig::default(), &json!({}));
         assert_eq!(skin(), None, "没有 skin 键 = 出厂 bai");
         publish(DeskPetConfig {

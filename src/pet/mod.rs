@@ -69,6 +69,31 @@ pub(crate) mod state;
 /// Win32 裸绑定（仅 Windows）。
 #[cfg(windows)]
 mod win32;
+/// Linux 窗口实现（仅 Linux）。与 `window` 平行。
+#[cfg(target_os = "linux")]
+pub(crate) mod window_linux;
+/// Linux 窗线程主体（仅 Linux）。与 `window::run_once` 平行。
+#[cfg(target_os = "linux")]
+pub(crate) mod window_linux_run;
+/// X11 裸绑定（仅 Linux）。与 `win32` 平行，不抽象共享。
+#[cfg(target_os = "linux")]
+pub(crate) mod x11;
+/// 真开窗的 E2E（`#[ignore]`，需真 X 服务器 + 显式开关）。
+#[cfg(all(test, target_os = "linux"))]
+#[path = "x11_e2e_tests.rs"]
+mod x11_e2e_tests;
+
+// 探针与集成测试用的最小公开面（生产路径走 `runtime`，不经过这些）。
+pub use caps::{Caps, install as install_caps, install_readiness};
+
+/// Linux 开窗入口（仅 Linux）：`runtime` 用，也在 `examples/` 探针里用。
+///
+/// 单独暴露一个 `pub` 包装而不是把 `window_linux_run` 整个公开：模块内部
+/// 还有帧循环常量与钩子，那些不该成为外部 API。
+#[cfg(target_os = "linux")]
+pub fn run_once_linux(config: crate::config::DeskPetConfig) -> Result<(), String> {
+    window_linux_run::run_once(config)
+}
 /// Win32 窗口策略（仅 Windows）。
 #[cfg(windows)]
 mod window;

@@ -187,7 +187,16 @@ impl ModRuntime for DeskPetRuntime {
             config.height_ratio
         ));
 
-        // S5：生命周期接管——启用即开窗。非 Windows 上如实说明（毛坯平台）。
+        // S5：生命周期接管——启用即开窗。
+        //
+        // **测试目标下不开窗**：单测要验的是「能力注入 / 订阅 / 状态机」，
+        // 不需要真 GUI；而真的去开会在 CI 上创建 X/Win32 窗、抢焦点、甚至
+        // 因无 DISPLAY 而刷错误日志。`cfg!(test)` 是编译期常量，生产行为不变。
+        //
+        // 真实开窗路径由 `examples/probe_run_once.rs` 覆盖（外部 `xwininfo` 验证）。
+        if cfg!(test) {
+            return Ok(());
+        }
         match pet::runtime::spawn_pet_thread(config) {
             Ok(()) => self.services.logger.info("desk-pet 窗线程已拉起"),
             Err(e) => {

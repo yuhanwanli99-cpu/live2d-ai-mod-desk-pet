@@ -94,14 +94,56 @@ pub fn open_pet() -> Result<(), String> {
     spawn_pet_thread(current_config())
 }
 
+/// 关窗后等线程收尾的最长时间。
+///
+/// `WM_CLOSE` 到 `run_once` 返回之间要做 renderer 析构等收尾，通常几十毫秒；
+/// 5 秒是「确实卡住了」的判定线。
+pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// mode=web / 右键菜单：关掉宠物窗（走现成的 WM_CLOSE → WM_DESTROY 退出链）。
 /// 窗本来就不在时返回 false，调用方仍可照常打开浏览器。
+///
+/// # 为什么要等 `RUNNING` 落下（S6 修）
+///
+/// 原来只 `PostMessageW(WM_CLOSE)` 就返回。于是「停用 → 立刻启用」会命中
+/// `spawn_pet_thread` 的 `compare_exchange`，拿到 `Err("正在运行（或正在退出）")`，
+/// 而 `start()` 只记一条 error 仍返回 Ok —— **用户看到「启用成功」但窗没开**。
+///
+/// 现在发完消息**有界等待**线程真正把 `RUNNING` 放掉（由 `RunningGuard` 的 Drop
+/// 完成）。等不到只记一条 warn，不阻塞调用方——关窗永远是尽力而为。
 #[cfg(windows)]
 pub fn close_pet() -> bool {
     let Some(hwnd) = pet_hwnd() else {
         return false;
     };
-    unsafe { super::win32::PostMessageW(hwnd, super::win32::WM_CLOSE, 0, 0) != 0 }
+    let posted = unsafe { super::win32::PostMessageW(hwnd, super::win32::WM_CLOSE, 0, 0) != 0 };
+    if !posted {
+        return false;
+    }
+    wait_until_closed(CLOSE_WAIT);
+    true
+}
+
+/// 轮询等待窗线程收尾（`RUNNING` 转 false）。返回是否在时限内收尾。
+///
+/// 轮询而非 join：窗线程句柄没保存（`spawn` 的 `JoinHandle` 被丢弃），
+/// 而且这里跑在宿主 HTTP 线程上，**不能无限等**。10ms 粒度足够——收尾通常在
+/// 几十毫秒内完成，5 秒上限只用于把「卡死」与「还在收尾」区分开。
+#[cfg(windows)]
+fn wait_until_closed(timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while is_running() {
+        if std::time::Instant::now() >= deadline {
+            tracing::warn!(
+                target: "desk_pet",
+                "关窗后 {}ms 内线程未收尾；下次启用可能被「正在运行」挡住",
+                timeout.as_millis()
+            );
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
 }
 
 #[cfg(not(windows))]
@@ -114,6 +156,33 @@ pub fn close_pet() -> bool {
 /// 取 30 秒：宿主 `start_server` 在同一次进程启动里完成 bind，通常毫秒级；
 /// 真的等不到（例如装配顺序变了）就该报错退出，而不是挂一个没端口的窗。
 pub const READINESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `RUNNING` 的 RAII 守卫（Windows 窗线程内持有）。
+///
+/// # 为什么不用手工 `store(false)`
+///
+/// 曾经是「在每个早退路径上手动复位」：readiness 失败处一处、正常结束时一处、
+/// `spawn` 失败处一处。审计发现 `readiness_for_pet()` 调用**在 `catch_unwind` 之外**
+/// ——它一旦 panic，线程直接 unwind，`RUNNING` 永久为 `true`，此后
+/// `spawn_pet_thread` 恒返回「正在运行」、`open_pet` 恒早退 `Ok(())`，
+/// **这扇窗到进程退出为止再也打不开**，而且不报错。
+///
+/// RAII 让「未来新增的任何退出路径」自动正确，不必每次 review 逐个 `return` 数。
+/// 跨平台：Windows 与 Linux 的窗线程都需要它。
+#[cfg(any(windows, target_os = "linux"))]
+struct RunningGuard;
+
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        // 顺序有意义：先撤原生窗句柄槽（否则 `close_pet` 可能对已死的窗发消息），
+        // 再放 RUNNING（mode=pet 靠它判断能否重开）。
+        // HWND 槽只有 Windows 有；Linux 侧的窗是 RAII（`X11Window::drop` 自己收尾）。
+        #[cfg(windows)]
+        clear_hwnd();
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
 
 /// 起 `desk-pet` 线程（Windows）；非 Windows 返回「仅 Windows」。
 ///
@@ -130,25 +199,25 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
         let spawned = std::thread::Builder::new()
             .name("desk-pet".to_string())
             .spawn(move || {
-                // S5：先等宿主 HTTP 就绪（窗里的「回到网页」与端口要用）。
-                // 等不到就如实退出——不假装开了窗。
-                match super::caps::readiness_for_pet() {
-                    Some(ready) => {
-                        set_http_port(ready.port);
-                    }
-                    None => {
+                // **第一件事**就持有守卫：之后无论怎么退（早退 / panic / 正常），
+                // `RUNNING` 与 HWND 槽都会在 Drop 里复位。
+                let _guard = RunningGuard;
+
+                // 用 catch_unwind 包住**整段**（含 readiness 等待）：以前只包了
+                // `run_once`，readiness 那一行在保护之外。
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // S5：先等宿主 HTTP 就绪（窗里的「回到网页」与端口要用）。
+                    // 等不到就如实退出——不假装开了窗。
+                    let Some(ready) = super::caps::readiness_for_pet() else {
                         tracing::error!(
                             target: "desk_pet",
                             "宿主 HTTP 未就绪（等不到端口），宠物窗不打开"
                         );
-                        RUNNING.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                }
-                let outcome =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        super::window::run_once(pet_config)
-                    }));
+                        return Ok(());
+                    };
+                    set_http_port(ready.port);
+                    super::window::run_once(pet_config)
+                }));
                 match outcome {
                     Ok(Ok(())) => {
                         tracing::info!(target: "desk_pet", "宠物窗已关闭；HTTP 服务继续");
@@ -160,10 +229,7 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
                         tracing::error!(target: "desk_pet", "宠物窗线程 panic（已捕获；HTTP 服务继续）");
                     }
                 }
-                // 必须最后做：旧窗 Companion::drop 已 close_events，
-                // 之后 mode=pet 才能重新 open_events 而不被旧窗误清。
-                clear_hwnd();
-                RUNNING.store(false, Ordering::SeqCst);
+                // `_guard` 在此之后 Drop → 自动 clear_hwnd + RUNNING=false。
             });
         match spawned {
             Ok(_) => Ok(()),
@@ -173,9 +239,58 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
             }
         }
     }
-    #[cfg(not(windows))]
+    // ── Linux（X11）：与 Windows 同一套生命周期，只换窗口原语 ──
+    //
+    // 与上面 Windows 分支**逻辑同形**（compare_exchange 占位 → 线程内等
+    // readiness → catch_unwind 包住整段 → RunningGuard 兜底复位），差异只在
+    // `run_once` 的实现文件。将来若加第三个平台，照这个形状再写一段即可。
+    #[cfg(target_os = "linux")]
+    {
+        if RUNNING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("宠物窗正在运行（或正在退出）".to_string());
+        }
+        let spawned = std::thread::Builder::new()
+            .name("desk-pet".to_string())
+            .spawn(move || {
+                let _guard = RunningGuard;
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let Some(ready) = super::caps::readiness_for_pet() else {
+                        tracing::error!(
+                            target: "desk_pet",
+                            "宿主 HTTP 未就绪（等不到端口），宠物窗不打开"
+                        );
+                        return Ok(());
+                    };
+                    set_http_port(ready.port);
+                    super::window_linux_run::run_once(pet_config)
+                }));
+                match outcome {
+                    Ok(Ok(())) => {
+                        tracing::info!(target: "desk_pet", "宠物窗已关闭；HTTP 服务继续");
+                    }
+                    Ok(Err(e)) => {
+                        tracing::error!(target: "desk_pet", "宠物窗未打开/已退出：{e}（HTTP 服务继续）");
+                    }
+                    Err(_) => {
+                        tracing::error!(target: "desk_pet", "宠物窗线程 panic（已捕获；HTTP 服务继续）");
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                RUNNING.store(false, Ordering::SeqCst);
+                Err(format!("宠物窗线程起不来：{e}"))
+            }
+        }
+    }
+    // 其它平台（macOS 等）：明确不支持，不假装。
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = pet_config;
-        Err("仅 Windows".to_string())
+        Err("桌宠窗目前只支持 Windows 与 Linux（X11）".to_string())
     }
 }

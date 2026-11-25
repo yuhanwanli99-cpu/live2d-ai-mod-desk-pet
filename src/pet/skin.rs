@@ -122,9 +122,11 @@ pub fn active_index(list: &[(String, String)]) -> usize {
         .unwrap_or(0)
 }
 
-/// Windows：帧循环每帧调，真正换掉离屏渲染器里的那一套皮套。
+/// 帧循环每帧调，真正换掉离屏渲染器里的那一套皮套。
 /// 失败只记日志（旧模型继续跑），**不向调用方返回 Err**。
-#[cfg(windows)]
+///
+/// **跨平台**（S-Linux）：只操作 `l2d` 的 renderer 与 `ModModelCatalog`，
+/// 没有 Win32 依赖。原先的门禁去掉后两平台共用同一份换肤实现。
 pub fn apply_pending(renderer: &mut l2d::renderer::OffscreenRenderer) {
     let Some(rel) = take() else {
         return;

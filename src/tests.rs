@@ -176,23 +176,40 @@ fn state_json_uses_the_locked_key_set() {
     assert_eq!(window_keys, vec!["opened", "reason"]);
 }
 
-/// **S5 反转了这条断言的方向。**
+/// **S5 反转了这条断言的方向**；**S-Linux 又改了它的取法**。
 ///
-/// 迁移前本仓不持 HWND，于是 `state_json` 恒报 `opened: false` +
-/// `reason: "host_window"`——那是**如实**的，因为窗确实在宿主手里。
-/// 现在窗搬进本 Mod 了，同一个字段必须报**真实**窗态：
+/// 历史：迁移前本仓不持 HWND，`state_json` 恒报 `opened: false` +
+/// `reason: "host_window"`——那时那是**如实**的。窗搬进本 Mod 后，同一个字段
+/// 必须报**真实**窗态，`host_window` 这个值随之消失。
 ///
-/// - 窗线程没起来（测试环境 / 非 Windows）⇒ `false` + `"not_open"`；
-/// - 窗开着 ⇒ `true` + `"mod_window"`。
+/// S-Linux 之后：`start()` 在 Linux 上**真的会把窗开起来**，于是单测里
+/// `opened` 取决于「此刻线程是否活着」——那是一个**时序相关**的值，
+/// 断言它等于某个固定布尔就是脆的（先跑就跑得过、慢一点就失败）。
 ///
-/// `"host_window"` 这个值**不再存在**——留着它就是留着那句假话。
+/// 所以拆成两件事分开测：
+/// 1. **纯函数**：`window_state_json` 两个方向都正确、且绝不回 `host_window`；
+/// 2. **接线**：`state_json` 的 `opened` 必须与 `runtime::is_running()` **一致**
+///    （不假设它是什么，只要求两者不打架）。
 #[test]
 fn state_json_reports_the_real_window_state_not_a_placeholder() {
     let mut rt = started_runtime(json!({}));
     let snapshot = state(&mut rt);
-    // 单测里没有真窗（也不该去开），所以如实报未打开。
-    assert_eq!(snapshot["window"]["opened"], json!(false));
-    assert_eq!(snapshot["window"]["reason"], json!(WINDOW_REASON_CLOSED));
+    // 接线一致性：state_json 报的必须就是窗线程的真实状态。
+    assert_eq!(
+        snapshot["window"]["opened"],
+        json!(crate::pet::runtime::is_running()),
+        "state_json.window.opened 必须与 runtime::is_running() 一致"
+    );
+    // reason 与 opened 必须自洽（不可能 opened=true 却报 not_open）。
+    let opened = snapshot["window"]["opened"]
+        .as_bool()
+        .expect("opened 是 bool");
+    let expected_reason = if opened {
+        WINDOW_REASON_OPEN
+    } else {
+        WINDOW_REASON_CLOSED
+    };
+    assert_eq!(snapshot["window"]["reason"], json!(expected_reason));
     // 纯函数那条路：两个方向都要对，且**绝不**再出现 host_window。
     assert_eq!(window_state_json(false)["opened"], json!(false));
     assert_eq!(

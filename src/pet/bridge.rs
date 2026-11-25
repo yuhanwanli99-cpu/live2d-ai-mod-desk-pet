@@ -119,7 +119,10 @@ fn mouth_open_from_rms(level: f32) -> f32 {
 }
 
 /// 原生渲染唯一口型入口：先写实际输出 RMS 的映射值，再推进 renderer。
-#[cfg(windows)]
+///
+/// **跨平台**（S-Linux）：它只读写 `OffscreenRenderer` 与 `ModPlayback` 读数，
+/// 没有任何 Win32 调用。原先挂 `#[cfg(windows)]` 只是因为当时只有 Windows 帧循环，
+/// 去掉门禁让 Linux 帧循环复用同一份实现——口型映射绝不能两边各写一份。
 pub fn update_renderer(
     renderer: &mut l2d::renderer::OffscreenRenderer,
 ) -> Result<(), l2d::renderer::RenderError> {
