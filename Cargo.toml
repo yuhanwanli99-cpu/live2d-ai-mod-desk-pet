@@ -63,3 +63,9 @@ all = "warn"
 
 # 独立 workspace（仓库根 = crate 根）：本仓可以单独跑门禁，不并进主仓 workspace。
 [workspace]
+
+# C2/M4 出包用（2026-11-27，只用于产出 schema 2 进程包，不改 lib 行为）：
+# 最小可执行入口 = src/main.rs（真实 Win32 窗口 + stdout READY）。
+[[bin]]
+name = "desk-pet"
+path = "src/main.rs"
