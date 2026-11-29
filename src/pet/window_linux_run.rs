@@ -131,6 +131,8 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         super::raise_alpha_floor_for_window_mode(&mut first);
     }
     window.present(&first, super::live::opacity())?;
+    // S6：与 Windows 同一语义——窗真上屏了才置位（进程包 ready 上报依据）。
+    super::runtime::mark_window_opened(_x, _y, width, height);
     tracing::info!(
         target: "desk_pet",
         wslg,

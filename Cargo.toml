@@ -18,7 +18,20 @@ authors = ["Sakura Motion Project"]
 # **禁止**指回旧树 /home/skystar/Live2D-Ai。
 [dependencies]
 live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "3a92b002e5b469e2cc11147faa6fab14c65cc07e" }
+# 协议 2 的**编译期共享形状**（S6，2026-11-29）：握手 / Welcome / 调用 / WS 帧 /
+# base64。与宿主的实现 crate 分开钉 rev——协议形状冻结在 8dee44b6（feat(protocol)），
+# 晚于 mod-system 的 3a92b002；两个 rev 各自 full SHA，Cargo 会分开 checkout。
+# 纪律：**不得**改协议 crate 的字段 / 类型 / 错误码（见 DESIGN-protocol-2-v1.md 头注）。
+live2d-ai-mod-protocol = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "8dee44b6347ff802d356cd412d79f0d5a589ea06" }
 serde_json = "1"
+# 事件流 WS 客户端（S6）。选 0.24 与宿主依赖图里的版本一致（宿主 Cargo.lock
+# 已有 tungstenite 0.24.0）；只走明文 ws://127.0.0.1，**不启用任何 TLS feature**
+# ——给一个本机回环连接挂 rustls/native-tls 是纯粹的攻击面与编译时间浪费。
+tungstenite = "0.24"
+# 独立进程入口的日志订阅器（S6）。窗子系统的 tracing 事件原先由宿主进程的
+# subscriber 收；进程包必须自己装一个，否则所有 target: "desk_pet" 日志是空转。
+# 只开默认的 fmt（写 stderr），不引 env-filter（regex 那串依赖不值得）。
+tracing-subscriber = "0.3"
 # S1（2026-11-25，D1 迁移）：窗代码进本仓后新增的两条直接依赖。
 #
 # - `l2d`：窗要自己画皮套（`OffscreenRenderer` / `RgbaFrame` /
