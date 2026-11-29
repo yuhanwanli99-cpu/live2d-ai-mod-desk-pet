@@ -431,6 +431,8 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     unsafe {
         ShowWindow(window.hwnd, SW_SHOWNOACTIVATE);
     }
+    // S6：窗真上屏后才置位（ready 上报依据；线程活着不等于窗开成功）。
+    super::runtime::mark_window_opened(x, y, width, height);
     tracing::info!(
         target: "desk_pet",
         ex_style,

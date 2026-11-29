@@ -4,7 +4,11 @@
 //!   （旧窗 `Companion::drop` 会 `close_events`，未收尾就开新窗会互相清通道）；
 //! - `PET_HWND` 供 `mode=web` / 右键菜单用 `PostMessageW(WM_CLOSE)` 复用现成的
 //!   `WM_CLOSE → WM_DESTROY → WM_QUIT` 退出链，不新造停止协议；
-//! - `HTTP_PORT` 由 `start_server` 绑定成功后注入，用来拼 `/app/` 地址。
+//! - `HTTP_PORT` 由 `start_server` 绑定成功后注入，用来拼 `/app/` 地址；
+//! - `WINDOW_OPENED` / `WINDOW_RECT` / `LAST_ERROR`（S6）：独立进程包
+//!   `POST /ready` 与 `FAIL window_failed` 的依据。**线程活着不等于窗开成功**
+//!   （皮套包缺失 / GPU 失败时线程也会走完 catch_unwind 再退出），所以另立一个
+//!   只有窗真建出来才置位的标志，并记下失败详情给进程入口用。
 //!
 //! # S5 迁移差异：生命周期由 `ModRuntime` 驱动
 //!
@@ -24,7 +28,6 @@
 
 #[cfg(windows)]
 use std::ffi::c_void;
-#[cfg(windows)]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
@@ -46,6 +49,54 @@ pub fn http_port() -> u16 {
 
 pub fn is_running() -> bool {
     RUNNING.load(Ordering::SeqCst)
+}
+
+/// 窗线程是否已经把窗**真正建出来**（S6：`POST /ready` 的 `window.opened` 依据）。
+///
+/// `RUNNING` 只表示线程在：皮套包缺失 / 离屏渲染器失败时线程同样存在（在
+/// 收尾或已退出前的一瞬），拿它上报「窗口已开」就是谎报。
+static WINDOW_OPENED: AtomicBool = AtomicBool::new(false);
+/// 窗矩形 `(x, y, width, height)`：ready 上报与排障日志用（窗线程写）。
+static WINDOW_RECT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+/// 最近一次开窗失败详情：`FAIL window_failed: ...` 的 message 依据。
+/// 不清空到下一次 spawn 之前——调用方要在窗线程退出后还能读到原因。
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn window_opened() -> bool {
+    WINDOW_OPENED.load(Ordering::SeqCst)
+}
+
+pub fn window_rect() -> Option<(i32, i32, i32, i32)> {
+    WINDOW_RECT.lock().ok().and_then(|slot| *slot)
+}
+
+pub fn last_window_error() -> Option<String> {
+    LAST_ERROR.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// 窗真建出来之后由 `window.rs` / `window_linux_run.rs` 调（**不是**线程启动就调）。
+pub fn mark_window_opened(x: i32, y: i32, width: i32, height: i32) {
+    if let Ok(mut slot) = WINDOW_RECT.lock() {
+        *slot = Some((x, y, width, height));
+    }
+    WINDOW_OPENED.store(true, Ordering::SeqCst);
+}
+
+fn record_window_error(error: &str) {
+    if let Ok(mut slot) = LAST_ERROR.lock() {
+        *slot = Some(error.to_string());
+    }
+}
+
+/// 每次 spawn 前复位诊断态（上次失败的 LAST_ERROR 不该冒充这次的原因）。
+fn clear_window_diagnostics() {
+    WINDOW_OPENED.store(false, Ordering::SeqCst);
+    if let Ok(mut slot) = WINDOW_RECT.lock() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = LAST_ERROR.lock() {
+        *slot = None;
+    }
 }
 
 #[cfg(windows)]
@@ -180,6 +231,11 @@ impl Drop for RunningGuard {
         // HWND 槽只有 Windows 有；Linux 侧的窗是 RAII（`X11Window::drop` 自己收尾）。
         #[cfg(windows)]
         clear_hwnd();
+        // S6：窗已不在了，窗口诊断态跟着落下来（LAST_ERROR 保留给调用方读）。
+        WINDOW_OPENED.store(false, Ordering::SeqCst);
+        if let Ok(mut slot) = WINDOW_RECT.lock() {
+            *slot = None;
+        }
         RUNNING.store(false, Ordering::SeqCst);
     }
 }
@@ -202,6 +258,7 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
                 // **第一件事**就持有守卫：之后无论怎么退（早退 / panic / 正常），
                 // `RUNNING` 与 HWND 槽都会在 Drop 里复位。
                 let _guard = RunningGuard;
+                clear_window_diagnostics();
 
                 // 用 catch_unwind 包住**整段**（含 readiness 等待）：以前只包了
                 // `run_once`，readiness 那一行在保护之外。
@@ -213,6 +270,7 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
                             target: "desk_pet",
                             "宿主 HTTP 未就绪（等不到端口），宠物窗不打开"
                         );
+                        record_window_error("宿主 HTTP 未就绪（等不到端口）");
                         return Ok(());
                     };
                     set_http_port(ready.port);
@@ -223,9 +281,11 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
                         tracing::info!(target: "desk_pet", "宠物窗已关闭；HTTP 服务继续");
                     }
                     Ok(Err(e)) => {
+                        record_window_error(&e);
                         tracing::error!(target: "desk_pet", "宠物窗未打开/已退出：{e}（HTTP 服务继续）");
                     }
                     Err(_) => {
+                        record_window_error("宠物窗线程 panic");
                         tracing::error!(target: "desk_pet", "宠物窗线程 panic（已捕获；HTTP 服务继续）");
                     }
                 }
@@ -256,12 +316,14 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
             .name("desk-pet".to_string())
             .spawn(move || {
                 let _guard = RunningGuard;
+                clear_window_diagnostics();
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let Some(ready) = super::caps::readiness_for_pet() else {
                         tracing::error!(
                             target: "desk_pet",
                             "宿主 HTTP 未就绪（等不到端口），宠物窗不打开"
                         );
+                        record_window_error("宿主 HTTP 未就绪（等不到端口）");
                         return Ok(());
                     };
                     set_http_port(ready.port);
@@ -272,9 +334,11 @@ pub fn spawn_pet_thread(pet_config: crate::config::DeskPetConfig) -> Result<(), 
                         tracing::info!(target: "desk_pet", "宠物窗已关闭；HTTP 服务继续");
                     }
                     Ok(Err(e)) => {
+                        record_window_error(&e);
                         tracing::error!(target: "desk_pet", "宠物窗未打开/已退出：{e}（HTTP 服务继续）");
                     }
                     Err(_) => {
+                        record_window_error("宠物窗线程 panic");
                         tracing::error!(target: "desk_pet", "宠物窗线程 panic（已捕获；HTTP 服务继续）");
                     }
                 }

@@ -84,7 +84,61 @@ pub(crate) mod x11;
 mod x11_e2e_tests;
 
 // 探针与集成测试用的最小公开面（生产路径走 `runtime`，不经过这些）。
-pub use caps::{Caps, install as install_caps, install_readiness};
+pub use caps::{Caps, install as install_caps, install_readiness, install_say};
+
+// ── 进程型入口（S6 / M4）的最小公开面 ──────────────────────────────
+//
+// `standalone` 只需要这几个函数，不把 `pub(crate)` 的 `runtime` / `skin` /
+// `bridge` 整块公开。这里**只做转发**，不改任何既有行为：
+//
+// - `run_pet_window` / `close_pet` / `is_running`：窗生命周期（`runtime` 的既有实现）；
+// - `window_opened` / `window_rect` / `last_window_error`：进程包 ready 上报与
+//   `FAIL window_failed` 的依据（S6 新增的诊断槽，见 `runtime.rs`）；
+// - `install_frontend_hub`：把本地 hub 装进 `bridge`（事件泵 → 气泡）；
+// - `model_path`：开窗前查皮套包是否存在（`model_unavailable` 的依据）。
+
+/// 拉起宠物窗线程（立即返回；窗是否真的开出来看 [`window_opened`]）。
+pub fn run_pet_window(config: crate::config::DeskPetConfig) -> Result<(), String> {
+    runtime::spawn_pet_thread(config)
+}
+
+/// 关掉宠物窗（走现成的 `WM_CLOSE` 退出链；窗本来不在返回 `false`）。
+pub fn close_pet() -> bool {
+    runtime::close_pet()
+}
+
+/// 窗线程是否还活着（防连点 / 关窗收尾判定）。
+pub fn is_running() -> bool {
+    runtime::is_running()
+}
+
+/// 窗是否**真的建出来**（线程活着不等于窗开成功）。
+pub fn window_opened() -> bool {
+    runtime::window_opened()
+}
+
+/// 当前窗矩形 `(x, y, width, height)`；窗没开时为 `None`。
+///
+/// 名字带 `current_` 前缀：本模块另有纯函数 [`window_rect`]（按屏幕尺寸算布局），
+/// 两者不是一回事，别让调用方误用。
+pub fn current_window_rect() -> Option<(i32, i32, i32, i32)> {
+    runtime::window_rect()
+}
+
+/// 最近一次开窗失败详情（`FAIL window_failed: ...` 的 message）。
+pub fn last_window_error() -> Option<String> {
+    runtime::last_window_error()
+}
+
+/// 装本地前端事件 hub（WS 事件泵 `publish` 到它，窗线程从它订阅）。
+pub fn install_frontend_hub(hub: std::sync::Arc<live2d_ai_mod_system::FrontendEventHub>) {
+    bridge::install_frontend_hub(hub);
+}
+
+/// 当前皮肤对应的 `model3.json` 绝对路径；模型目录能力不可用时 `None`。
+pub fn model_path() -> Option<std::path::PathBuf> {
+    skin::model_path()
+}
 
 /// Linux 开窗入口（仅 Linux）：`runtime` 用，也在 `examples/` 探针里用。
 ///

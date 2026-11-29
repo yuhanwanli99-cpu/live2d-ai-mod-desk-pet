@@ -54,6 +54,12 @@ pub mod config;
 /// 桌宠窗子系统（D1 迁移 S2 起）：纯函数层已搬入，Win32 层随 S3。
 pub mod pet;
 pub mod spec;
+/// 独立进程桌宠运行时（S6 / M4）：协议 2 进程包入口，`src/main.rs` 只调它。
+pub mod standalone;
+
+/// 协议 2 客户端（S6）：启动上下文 / 握手 / 能力调用 / WS 事件流。
+/// 不是公开 API——独立进程入口 [`standalone`] 是唯一消费者。
+pub(crate) mod protocol_client;
 
 /// desk-pet 拆分 P0（2026-11-21）：fake host / fake UI driver 测试骨架
 ///（M1 通用前端宿主能力的 Mod 侧视角回归；P2 迁入 UI 控制器后升级为
