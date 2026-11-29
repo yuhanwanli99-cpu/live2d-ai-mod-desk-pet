@@ -3,6 +3,13 @@
 桌面透传桌宠的**配置与可观测面** Mod。crate 名 `live2d-ai-mod-desk-pet`，
 稳定 id **`desk-pet`**，工厂 **`FACTORY`**（`DeskPetFactory`），`api_version = 1`。
 
+> **现行状态（2026-11-29，S6 / 0.8.0-rc.4）**：本仓已交付**完整独立进程桌宠**——
+> desk-pet.exe 是 schema 2 / protocol 2 进程包，自读宿主注入的启动上下文，经本机
+> 能力协议 2 取播放/语音/模型目录/自有配置/打开会话能力，然后复用本仓原有窗子系统
+> 开真实 Live2D 桌宠窗。下文「拆分进行中 / 窗仍在宿主 / 本 crate 不链 Win32」等句子
+> 是 D1 迁移前的历史记录，以 docs/s6-standalone-runtime.md 为准。出包：
+> DESK_PET_PKG_VERSION=2.0.0 cargo build --release --target x86_64-pc-windows-gnu --bin desk-pet。
+
 本仓库是**独立本地仓库**（仓库根 = crate 根，`Cargo.toml` 末尾空的 `[workspace]`），
 与主仓 `/home/skystar/Live2D-Ai-companion` **同级**，不是 submodule，也不是 vendored 副本。
 主仓缺省提交**不引用**它（工厂表仍是空表，`mod_count_is_zero` 不变）。
