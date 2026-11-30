@@ -1,0 +1,9 @@
+schema = 2
+id = "desk-pet"
+name = "Live2D-Ai 桌宠"
+version = "2.0.0"
+api_version = 1
+kind = "process"
+description = "S6 完整独立进程桌宠（协议 2：跨进程能力协议）"
+entry = "desk-pet.exe"
+protocol = "2"
