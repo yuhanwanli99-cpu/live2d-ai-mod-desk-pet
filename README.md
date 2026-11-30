@@ -11,41 +11,41 @@
 > DESK_PET_PKG_VERSION=2.0.0 cargo build --release --target x86_64-pc-windows-gnu --bin desk-pet。
 
 本仓库是**独立本地仓库**（仓库根 = crate 根，`Cargo.toml` 末尾空的 `[workspace]`），
-与主仓 `/home/skystar/Live2D-Ai-companion` **同级**，不是 submodule，也不是 vendored 副本。
-主仓缺省提交**不引用**它（工厂表仍是空表，`mod_count_is_zero` 不变）。
+不是平台仓 submodule。平台仓缺省提交**不引用**它（工厂表仍是空表，
+`mod_count_is_zero` 不变）。**除 `vendor/` 下三个契约 crate 的冻结副本外**，
+本仓不含平台仓代码、也不引用平台仓路径——机器上没有平台仓 checkout 也能
+`cargo test` / 交叉出包（见下节「依赖与独立构建」与 `docs/DEPENDENCIES.md`）。
 
-> **拆分进行中（2026-11-21，计划 `plan/PLAN-desk-pet-frontend-split-2026-11-21.md`）**：
-> 本仓正在承接原生前端（P2，D1 尚未启动）。
->
-> **依赖绑定（事实，不含推断）**：`Cargo.toml` 以 **full SHA git 绑定**主仓契约层与
-> `l2d`，两者同钉一个 rev：
-> `rev = "3a92b002e5b469e2cc11147faa6fab14c65cc07e"`——即 **D4 收口**提交
-> （`refactor(desk-pet)!: D4 主链事件不再携带 turn`）。
->
-> 迁移历史 pin：M1R `54708717…` → M1R2 `490be51f…` → M1R3 `8282f882…` →
-> **D4 `3a92b002…`（当前）**。每次 bump 都是显式动作，`cargo test --locked`
-> 的绿灯只证明「本仓工作树 + 该 SHA」，**不**证明主仓工作树未提交改动。
-> M 仓后续合同提交必须先提交拿 full SHA，再显式 bump 本仓 rev。
->
-> **M1R4R 待绑定的宿主合同变化**（M 仓工作区改动，未提交）：
-> - 快照单调权威**由宿主保证**：旧 epoch / 同 epoch 旧 turn / 显式异会话
->   （含缺 turn 的异会话事件）不得改写身份或重开 Playing；`session=None` 是
->   全局桶（普通事件不清已知绑定），**唯一**例外是权威新 turn 的 `UserLine`
->   把会话整体重绑到全局桶；
-> - `NewEpoch(None, None)` 只推进 epoch / 收口播放，不清已知身份；
-> - Own Config 的逐笔终态是**追加式** API（`ModOwnConfig::ledger` →
->   `OwnConfigLedger::outcome`），`OwnConfigStatus` 仍是 M1R3 三字段——
->   本仓 fake 不依赖该 API，故无需同步字段。
->
-> **本仓 `src/fake_host.rs` 的 reducer 已在工作树对齐上述宿主合同**（新
-> epoch 只推进、新轮整体重绑、异会话隔离、turn None→Some 绑定），并配
-> 反例；但这些测试**尚未**以 M1R4R SHA 跑过（rev 仍钉 M1R3）——见上文。
->
-> **历史证据标注**：M1R2/M1R3 轮次记录的测试数（32 / 34 / 39 / 41 / 42）都是
-> 当时 **pinned SHA** 下的结果，属于历史证据，不得当作当前工作树或
-> M1R4R 的同步证明。M1R2 时绑定 `490be51f…`、M1R 时 `54708717…`；P0 阶段
-> 可移动的 sibling path 工作树已废弃（已实测破坏工作树源码后
-> `cargo test --locked` 照常全绿）。**禁止**指回旧树 `/home/skystar/Live2D-Ai`。
+## 依赖与独立构建（vendor，2026-11-30 起）
+
+三条跨仓依赖（`live2d-ai-mod-system` / `live2d-ai-mod-protocol` / `l2d`）在
+M4/F1 收口轮从**`file` 本地仓库 git pin** 改为本仓 `vendor/` 下的**冻结副本**
+（`Cargo.toml` 用 `path`）：
+
+| crate | vendor 版本 | 内容来源 rev（平台仓） | 许可 |
+| --- | --- | --- | --- |
+| `live2d-ai-mod-system` | `0.7.0-rc.1` | `3a92b002e5b469e2cc11147faa6fab14c65cc07e`（D4 收口） | AGPL-3.0-only |
+| `live2d-ai-mod-protocol` | `0.8.0-rc.3` | `8dee44b6347ff802d356cd412d79f0d5a589ea06`（feat(protocol)） | AGPL-3.0-only |
+| `l2d` | `0.7.0-rc.1` | `3a92b002e5b469e2cc11147faa6fab14c65cc07e`（D4 收口） | MIT OR Apache-2.0 |
+
+- **来源**：平台仓 `Live2D-Ai-companion`（本轮盘点 HEAD
+  `68a14cae938317711351fcb4134f407deccd99eb`）。副本内容与上表 rev **逐文件
+  字节一致**（vendoring 时 `git hash-object` 对 `git ls-tree -r <rev>` 逐文件校验：
+  上游 51 个文件中 **48 个**字节一致；另 3 个 `Cargo.toml` 只把 workspace 继承字段
+  （version / edition / rust-version / authors / lints）显式展开，版本号取该
+  rev 的平台 `workspace.package.version`。
+- **为什么 vendor**：让桌宠仓**干净检出即可构建**——不再依赖平台仓工作树
+  分支 / rev 是否存在、不再需要`file` 本地仓库源可解析；换机 / fork / CI 不会
+  因为平台仓路径缺失而构建失败。协议 2 形状也随之冻结在副本里（改它 =
+  改协议，须走协议评审）。
+- **怎么更新**：见 `vendor/README.md`（`git archive` 取件 + 显式化字段 +
+  重生成 `Cargo.lock` + 重跑干净检出证据）。升级是**显式动作**，不自动
+  跟随平台仓 HEAD；历史 pin 与完整流程见 `docs/DEPENDENCIES.md`。
+- **门禁基线**：干净检出 `cargo test` = **160 passed**（另有既有
+  `#[ignore]` 不计入），与 vendor 前一致；`cargo test --locked` 可用。
+- **许可**：`vendor/l2d` 是 `MIT OR Apache-2.0`（上游兼容第三方部分，
+  不按 AGPL 重新授权），两个契约 crate 是 `AGPL-3.0-only`；各目录带
+  LICENSE 全文副本，详见 `docs/DEPENDENCIES.md`。
 
 ## 这是什么 / 不是什么
 
@@ -162,7 +162,7 @@ JSON 住在 `mods.json` 的 `mods.desk-pet.config`，**不回流** `live2d-ai.to
 ## 门禁
 
 ```bash
-cd /home/skystar/live2d-ai-mod-desk-pet
+cd <桌宠仓>
 cargo test
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
@@ -172,6 +172,12 @@ cargo clippy --all-targets -- -D warnings
 
 ## 许可
 
-AGPL-3.0-only（见 `LICENSE`），与主仓及模板 crate 一致。
+本仓代码 AGPL-3.0-only（见 `LICENSE`），与平台仓及模板 crate 一致。
+
+`vendor/` 下三个冻结副本各有自己的许可：
+- `live2d-ai-mod-system` / `live2d-ai-mod-protocol`：**AGPL-3.0-only**
+  （随目录带平台仓 `LICENSE` 全文副本）；
+- `l2d`：**MIT OR Apache-2.0**（上游兼容第三方部分，随目录带
+  `LICENSE-MIT` / `LICENSE-APACHE`，**不**按 AGPL 重新授权）。
 
 公开仓库：未推送（按计划，维护者另说再推）。

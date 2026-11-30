@@ -27,7 +27,7 @@
 ### 来源 A：WSL2 交叉编译的**测试 exe**（已验证可出，11.6 MB）
 
 ```bash
-cd /home/skystar/live2d-ai-mod-desk-pet
+cd <桌宠仓>
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
   cargo test --release --target x86_64-pc-windows-gnu --lib --no-run
 # 产物：target/x86_64-pc-windows-gnu/release/deps/live2d_ai_mod_desk_pet-<hash>.exe
@@ -59,7 +59,7 @@ msvcrt ntdll bcryptprimitives + api-ms-win-core-* 若干
 ### 来源 B：完整发布包
 
 ```bash
-cd /home/skystar/Live2D-Ai-companion
+cd <平台仓>
 python3 scripts/pack_windows_glue.py   # 需要 flutter + wasm 工具链
 ```
 
@@ -75,7 +75,7 @@ cargo test --release --lib        # 跑单测
 cargo build --release             # 编 Mod（rlib，不产出 exe）
 ```
 
-宿主的 exe 要在 `/home/skystar/Live2D-Ai-companion` 里编：`cargo build --release`。
+宿主的 exe 要在**平台仓**里编：`cargo build --release`。
 
 ### ⚠ 已知走不通的路（别浪费时间）
 

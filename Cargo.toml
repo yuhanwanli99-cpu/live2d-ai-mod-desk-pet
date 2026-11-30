@@ -1,28 +1,34 @@
 [package]
 name = "live2d-ai-mod-desk-pet"
-description = "桌面透传桌宠 Mod（稳定 id desk-pet，2026-11-16）：只持有配置与可观测状态；透传窗仍在宿主 live2d-ai-desktop 的 desk_pet/，本 crate 不链 Win32 / wgpu / OffscreenRenderer"
+description = "桌面透传桌宠 Mod（稳定 id desk-pet）：配置与可观测状态 + 独立进程入口（schema 2 / protocol 2），Win32 分层窗 + OffscreenRenderer 画皮套；跨仓契约 crate 以 vendor/ 冻结副本内置（见 docs/DEPENDENCIES.md）"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 license = "AGPL-3.0-only"
 authors = ["Sakura Motion Project"]
 
-# 依赖方向只有「Mod → 主仓」：只用 Mod 系统契约，**不用 runtime**（本 Mod 不读
-# 密钥、不读 .env、不发网络请求）。不依赖 live2d-ai-desktop / l2d，不链接 user32。
+# 依赖方向只有「Mod → 平台仓契约」：只用 Mod 系统契约 / 协议 2 形状 / 皮套渲染封装，
+# **不用 runtime**（本 Mod 不读密钥、不读 .env、不发网络请求）。不依赖
+# live2d-ai-desktop（不反向依赖宿主二进制），也不在运行时读任何平台仓路径。
 #
-# desk-pet 拆分（2026-11-21，M1R）：**full SHA git 绑定** M1R 契约收口提交
-# 5470871705a644a5c1447c524e509be051369c47（file:// 本地仓库，离线可用），
-# 取代 P0 阶段可移动的 sibling path 工作树——工作树分支推进 / 切换不再影响
-# 本仓构建，D1 迁移期间 M 仓后续提交需显式 bump rev。待 P2 的
-# CORE_CONTRACT_SHA 导出流程落地后再改指统一导出路径。
-# **禁止**指回旧树 /home/skystar/Live2D-Ai。
+# M4 独立依赖（2026-11-30 收口，P3）：三条跨仓依赖从**`file` 本地仓库 git pin** 改为
+# 本仓 `vendor/` 下的**冻结副本**（path 依赖）——
+#
+#   live2d-ai-mod-system    0.7.0-rc.1   源 rev 3a92b002e5b469e2cc11147faa6fab14c65cc07e
+#   live2d-ai-mod-protocol  0.8.0-rc.3   源 rev 8dee44b6347ff802d356cd412d79f0d5a589ea06
+#   l2d                     0.7.0-rc.1   源 rev 3a92b002e5b469e2cc11147faa6fab14c65cc07e
+#
+# 目的：本仓干净检出（机器上没有平台仓 checkout、也没有`file` 本地仓库源）也能
+# `cargo test` 与交叉出包。vendor 内容与上述 rev 逐文件字节一致，只把
+# Cargo.toml 的 workspace 继承字段显式展开；来源 SHA / license / 升级方法见
+# `vendor/README.md` 与 `docs/DEPENDENCIES.md`。升级 = 显式动作：换副本、
+# 同步版本号、重生成 Cargo.lock、重跑干净检出证据，不在 vendor 里手改源码。
 [dependencies]
-live2d-ai-mod-system = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "3a92b002e5b469e2cc11147faa6fab14c65cc07e" }
-# 协议 2 的**编译期共享形状**（S6，2026-11-29）：握手 / Welcome / 调用 / WS 帧 /
-# base64。与宿主的实现 crate 分开钉 rev——协议形状冻结在 8dee44b6（feat(protocol)），
-# 晚于 mod-system 的 3a92b002；两个 rev 各自 full SHA，Cargo 会分开 checkout。
+live2d-ai-mod-system = { path = "vendor/live2d-ai-mod-system" }
+# 协议 2 的**编译期共享形状**（S6）：握手 / Welcome / 调用 / WS 帧 / base64。
+# 与宿主的实现 crate 分开演进；协议形状冻结在 8dee44b6（feat(protocol)）。
 # 纪律：**不得**改协议 crate 的字段 / 类型 / 错误码（见 DESIGN-protocol-2-v1.md 头注）。
-live2d-ai-mod-protocol = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "8dee44b6347ff802d356cd412d79f0d5a589ea06" }
+live2d-ai-mod-protocol = { path = "vendor/live2d-ai-mod-protocol" }
 serde_json = "1"
 # 事件流 WS 客户端（S6）。选 0.24 与宿主依赖图里的版本一致（宿主 Cargo.lock
 # 已有 tungstenite 0.24.0）；只走明文 ws://127.0.0.1，**不启用任何 TLS feature**
@@ -32,12 +38,14 @@ tungstenite = "0.24"
 # subscriber 收；进程包必须自己装一个，否则所有 target: "desk_pet" 日志是空转。
 # 只开默认的 fmt（写 stderr），不引 env-filter（regex 那串依赖不值得）。
 tracing-subscriber = "0.3"
-# S1（2026-11-25，D1 迁移）：窗代码进本仓后新增的两条直接依赖。
+# S1（2026-11-25，D1 迁移）：窗代码进本仓后新增的直接依赖。
 #
 # - `l2d`：窗要自己画皮套（`OffscreenRenderer` / `RgbaFrame` /
 #   `ModelPackage` / `LoadedModel`）。它经 `ayagami-render` 拉进 `wgpu` 29，
-#   是本仓依赖图的绝大多数体量（`Cargo.lock` 从 14 个 package 涨到 ~320，
-#   见 docs/audit/2026-11-24-desk-pet-mod-boundary/DESIGN-desk-pet-migration.md §5.4）。
+#   是本仓依赖图的绝大多数体量（`Cargo.lock` 从 14 个 package 涨到 ~350，
+#   见平台仓 docs/audit/2026-11-24-desk-pet-mod-boundary/DESIGN-desk-pet-migration.md §5.4）。
+#   vendor 副本的外部依赖（ayagami pin rev / wgpu 29 / glam…）保持原样，
+#   仍走上游 git 与 crates.io，不在 vendor 里再拷一份。
 # - `cpal`：按住说话的**麦克风输入**流（`talk_win.rs`）。输出侧仍由宿主
 #   注入快照（`ModPlayback`），本仓**不新起播放器**。
 #
@@ -47,7 +55,7 @@ tracing-subscriber = "0.3"
 # S1 先不加，避免把「本 Mod 读密钥」这条错误依赖方向钉进 manifest。
 #
 # Linux 上 `cpal` 走 ALSA，需要 `libasound2-dev`（宿主 desktop crate 早已需要）。
-l2d = { git = "file:///home/skystar/Live2D-Ai-companion", rev = "3a92b002e5b469e2cc11147faa6fab14c65cc07e" }
+l2d = { path = "vendor/l2d" }
 cpal = "0.18"
 # `tracing`：窗侧日志沿用宿主那套 `tracing::error!(target: "desk_pet", …)` 纪律
 # （原 `desk_pet/` 就在宿主 crate 里用着它）。`target: "desk_pet"` 保持不变，
@@ -74,8 +82,13 @@ unsafe_code = "deny"
 [lints.clippy]
 all = "warn"
 
-# 独立 workspace（仓库根 = crate 根）：本仓可以单独跑门禁，不并进主仓 workspace。
+# 独立 workspace（仓库根 = crate 根）：本仓可以单独跑门禁，不并进平台仓 workspace。
+#
+# `exclude = ["vendor"]`：vendor 下三个 crate 是**冻结副本**，只作为 path 依赖
+# 参与构建，不加入本 workspace、不参与本仓门禁（它们的测试依赖平台仓 assets/，
+# 不属于桌宠仓门禁；`cargo test` 只跑 desk-pet 本包，基线仍是 160 passed）。
 [workspace]
+exclude = ["vendor"]
 
 # C2/M4 出包用（2026-11-27，只用于产出 schema 2 进程包，不改 lib 行为）：
 # 最小可执行入口 = src/main.rs（真实 Win32 窗口 + stdout READY）。

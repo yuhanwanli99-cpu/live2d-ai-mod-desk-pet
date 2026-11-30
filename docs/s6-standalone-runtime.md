@@ -57,7 +57,8 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
 
 产物是 `PE32+ x86-64`；发布包 = `mod.toml`（`schema = 2`、`id = "desk-pet"`、
 `protocol = "2"`、`entry = "desk-pet.exe"`）+ `desk-pet.exe`。不依赖宿主源码目录，
-只依赖 `live2d-ai-mod-protocol` 与 `live2d-ai-mod-system` 的 file:// git pin。
+只依赖本仓 `vendor/` 下 `live2d-ai-mod-protocol` / `live2d-ai-mod-system`
+的冻结副本（`path` 依赖，见 `DEPENDENCIES.md`），不需要平台仓 checkout。
 
 ## 五、复验
 

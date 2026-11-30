@@ -29,7 +29,7 @@ use live2d_ai_mod_system::{
 
 use crate::config::DeskPetConfig;
 
-/// 装一套最小可用能力（模型目录指向主仓 assets）。
+/// 装一套最小可用能力（模型目录由调用方给定，见 `DESK_PET_MODEL_ROOT`）。
 fn install_minimal_caps(model_root: &str) {
     let root = model_root.to_string();
     let catalog = ModModelCatalog::new(move || {
@@ -77,8 +77,13 @@ fn x11_opens_a_real_window() {
         return;
     }
     // 需要真模型；本机没有就跳过（不伪造绿灯）。
-    let model_root = std::env::var("DESK_PET_MODEL_ROOT")
-        .unwrap_or_else(|_| "/home/skystar/Live2D-Ai-companion/assets/models".to_string());
+    // 只认显式环境变量：本仓干净检出**不含**模型资产，也**不**回落到任何平台仓
+    // 绝对路径（M4 独立依赖后桌宠仓不再指向平台仓）。要跑这条真机验收时自行指定：
+    //   DESK_PET_X11_E2E=1 DESK_PET_MODEL_ROOT=<含 bai 的模型根> cargo test ...
+    let Ok(model_root) = std::env::var("DESK_PET_MODEL_ROOT") else {
+        println!("跳过：未设 DESK_PET_MODEL_ROOT（本仓不含模型资产）");
+        return;
+    };
     if !std::path::Path::new(&model_root)
         .join("bai/runtime/bai.model3.json")
         .is_file()

@@ -1227,7 +1227,6 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "l2d"
 version = "0.7.0-rc.1"
-source = "git+file:///home/skystar/Live2D-Ai-companion?rev=3a92b002e5b469e2cc11147faa6fab14c65cc07e#3a92b002e5b469e2cc11147faa6fab14c65cc07e"
 dependencies = [
  "ayagami",
  "ayagami-render",
@@ -1314,7 +1313,6 @@ dependencies = [
 [[package]]
 name = "live2d-ai-mod-protocol"
 version = "0.8.0-rc.3"
-source = "git+file:///home/skystar/Live2D-Ai-companion?rev=8dee44b6347ff802d356cd412d79f0d5a589ea06#8dee44b6347ff802d356cd412d79f0d5a589ea06"
 dependencies = [
  "serde",
  "serde_json",
@@ -1323,7 +1321,6 @@ dependencies = [
 [[package]]
 name = "live2d-ai-mod-system"
 version = "0.7.0-rc.1"
-source = "git+file:///home/skystar/Live2D-Ai-companion?rev=3a92b002e5b469e2cc11147faa6fab14c65cc07e#3a92b002e5b469e2cc11147faa6fab14c65cc07e"
 dependencies = [
  "log",
  "serde_json",

@@ -1,0 +1,33 @@
+# ⚠ VENDOR 副本（2026-11-30，M4/F1 独立依赖收口）。
+#
+# 来源：平台仓 Live2D-Ai-companion，取件 rev
+#   8dee44b6347ff802d356cd412d79f0d5a589ea06
+# 平台仓盘点 HEAD：68a14cae938317711351fcb4134f407deccd99eb
+# 许可：AGPL-3.0-only（见同目录 LICENSE 与 VENDOR.md）
+#
+# 本文件相对平台仓原文的**唯一**改动：把 workspace 继承字段
+# （version/edition/rust-version/license/authors/[lints]）显式展开，
+# 使本目录脱离平台仓 workspace 也能独立构建。版本号与取件 rev 的
+# 平台 workspace.package.version 一致（0.8.0-rc.3）。
+# src/ 与取件 rev 字节一致（见 VENDOR.md）。**协议字段/类型/错误码禁止在
+# vendor 副本里改**——协议 2 形状冻结在这份源码里，改它 = 改协议。
+# 升级方法见 ../../vendor/README.md。
+[package]
+name = "live2d-ai-mod-protocol"
+description = "Live2D-Ai 进程型 Mod 的版本化本机能力协议（协议 2：握手 / 能力 / 事件续接 / 调用）"
+version = "0.8.0-rc.3"
+edition = "2024"
+rust-version = "1.92"
+license = "AGPL-3.0-only"
+authors = ["Sakura Motion Project"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 平台仓 [workspace.lints]（Cargo.toml @ 8dee44b6）显式展开，保持同一纪律。
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"

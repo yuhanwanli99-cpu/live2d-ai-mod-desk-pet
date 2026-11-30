@@ -1,0 +1,34 @@
+# ⚠ VENDOR 副本（2026-11-30，M4/F1 独立依赖收口）。
+#
+# 来源：平台仓 Live2D-Ai-companion，取件 rev
+#   3a92b002e5b469e2cc11147faa6fab14c65cc07e
+# 平台仓盘点 HEAD：68a14cae938317711351fcb4134f407deccd99eb
+# 许可：AGPL-3.0-only（见同目录 LICENSE 与 VENDOR.md）
+#
+# 本文件相对平台仓原文的**唯一**改动：把 workspace 继承字段
+# （version/edition/rust-version/authors/[lints]）显式展开，
+# 使本目录脱离平台仓 workspace 也能独立构建。版本号与取件 rev 的
+# 平台 workspace.package.version 一致（0.7.0-rc.1，不是随手改的）。
+# src/ 与取件 rev 字节一致（逐文件 git hash-object 校验，见 VENDOR.md）。
+# 升级方法见 ../../vendor/README.md。禁止在本目录手改协议/业务源码。
+[package]
+name = "live2d-ai-mod-system"
+description = "Live2D-Ai Mod 系统：trait/factory/registry/services/status/topics（节点 E E4；静态编译 Mod，enable/disable 运行时开关）"
+version = "0.7.0-rc.1"
+edition = "2024"
+rust-version = "1.92"
+license = "AGPL-3.0-only"
+authors = ["Sakura Motion Project"]
+
+[dependencies]
+# serde_json 用于 Mod config 数据协议（factory.create 的 config 值）。
+serde_json = "1"
+# log 用于 ModLogger（Level 枚举）。
+log = "0.4"
+
+# 平台仓 [workspace.lints]（Cargo.toml @ 3a92b002）显式展开，保持同一纪律。
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
