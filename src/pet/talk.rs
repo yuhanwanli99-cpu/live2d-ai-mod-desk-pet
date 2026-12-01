@@ -194,6 +194,33 @@ pub fn encode_wav(samples: &[i16]) -> Vec<u8> {
     out
 }
 
+/// 线性重采样到 [`SAMPLE_RATE`]（ASR 入口格式）。
+///
+/// WASAPI/APO 输入端点常只暴露 48 kHz 共享格式；采集端按实际采样率收，
+/// 松手前在这里统一到 16 kHz。源=目标时原样返回，避免无意义拷贝。
+#[must_use]
+pub fn resample_linear(samples: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
+    if from_rate == to_rate || samples.is_empty() {
+        return samples.to_vec();
+    }
+    let from = f64::from(from_rate.max(1));
+    let to = f64::from(to_rate.max(1));
+    let out_len = ((samples.len() as f64) * to / from).round() as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * from / to;
+        let idx = pos.floor() as usize;
+        let frac = pos - idx as f64;
+        let a_sample = samples.get(idx).copied().unwrap_or(0);
+        let b_sample = samples.get(idx + 1).copied().unwrap_or(a_sample);
+        let a = i32::from(a_sample);
+        let b = i32::from(b_sample);
+        let v = (f64::from(a) + f64::from(b - a) * frac).round() as i32;
+        out.push(v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
+    }
+    out
+}
+
 /// 松手后的纯决策：**没配钥匙时绝不产生「打上游」这个动作**。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AsrPlan {

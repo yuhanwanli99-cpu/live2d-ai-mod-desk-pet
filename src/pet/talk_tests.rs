@@ -121,3 +121,13 @@ fn wav_over_8mib_would_be_discarded_locally() {
     );
     assert_eq!(capped.len(), 44 + MAX_SAMPLES * 2);
 }
+
+#[test]
+fn resample_48k_to_16k_keeps_duration_and_bounds() {
+    let source: Vec<i16> = (0..480).map(|i| (i * 3 % 2000 - 1000) as i16).collect();
+    let out = resample_linear(&source, 48_000, SAMPLE_RATE);
+    assert_eq!(out.len(), 160, "48k 480 样本 = 10 ms = 16k 160 样本");
+    assert!(out.iter().all(|v| *v > i16::MIN && *v < i16::MAX));
+    assert_eq!(resample_linear(&source, 48_000, 48_000), source);
+    assert!(resample_linear(&[], 48_000, SAMPLE_RATE).is_empty());
+}

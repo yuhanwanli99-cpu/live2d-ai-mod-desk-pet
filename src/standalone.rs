@@ -325,6 +325,13 @@ fn install_capabilities(client: &ProtocolClient, welcome: &protocol::Welcome) ->
         installed.push(protocol::capability::SESSION_SAY.to_string());
     }
 
+    // frontend_events 由 ProtocolClient 的单向 WS 流实现（不是 mod-system 的
+    // FrontendEvents 句柄）。宿主按 ready.capabilities 判功能就绪，漏报会让
+    // 一个真正可用的能力被记成 missing；只要宿主授予就如实计入。
+    if granted(protocol::capability::FRONTEND_EVENTS) {
+        installed.push(protocol::capability::FRONTEND_EVENTS.to_string());
+    }
+
     let missing = protocol::missing_required(&welcome.capabilities);
     if !missing.is_empty() {
         let message = format!("宿主未授予能力：{}", missing.join(", "));

@@ -69,6 +69,46 @@ fn drain_notices() -> Vec<Notice> {
     }
 }
 
+/// 选择输入配置：优先 16 kHz（ASR 原生格式），否则用设备默认/可用的
+/// I16/F32 采样率，松手时由 resample_linear 统一到 16 kHz。
+fn select_input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
+    use cpal::traits::DeviceTrait;
+    let usable = |range: &cpal::SupportedStreamConfigRange| {
+        matches!(
+            range.sample_format(),
+            cpal::SampleFormat::I16 | cpal::SampleFormat::F32
+        )
+    };
+    let mut fallback: Option<cpal::SupportedStreamConfigRange> = None;
+    if let Ok(ranges) = device.supported_input_configs() {
+        for range in ranges {
+            if !usable(&range) {
+                continue;
+            }
+            if range.min_sample_rate() <= SAMPLE_RATE && SAMPLE_RATE <= range.max_sample_rate() {
+                return Ok(range.with_sample_rate(SAMPLE_RATE));
+            }
+            if fallback.is_none() {
+                fallback = Some(range);
+            }
+        }
+    }
+    if let Ok(default) = device.default_input_config()
+        && matches!(
+            default.sample_format(),
+            cpal::SampleFormat::I16 | cpal::SampleFormat::F32
+        )
+    {
+        return Ok(default);
+    }
+    fallback
+        .map(|range| {
+            let max = range.max_sample_rate();
+            range.with_sample_rate(max)
+        })
+        .ok_or_else(|| "麦克风没有可用的 I16/F32 输入配置".to_string())
+}
+
 /// 一次录音：cpal 输入流活在一个专门的线程里，`Stream` 一 drop 就停麦。
 struct Recorder {
     stop: Arc<AtomicBool>,
@@ -78,6 +118,10 @@ struct Recorder {
     last_voice: Arc<Mutex<Option<Instant>>>,
     /// 这一段里是否真的听到过声音（全静音段不送识别）。
     voice_seen: Arc<AtomicBool>,
+    /// 采集端实际采样率（WASAPI 常为 48 kHz；16k 端点时为 16k）。
+    source_rate: u32,
+    /// 按源采样率计的 120 秒样本上限。
+    max_samples: usize,
 }
 
 impl Recorder {
@@ -87,29 +131,28 @@ impl Recorder {
         let device = host
             .default_input_device()
             .ok_or_else(|| "没有默认麦克风".to_string())?;
-        let rate: cpal::SampleRate = SAMPLE_RATE; // cpal 里是 u32 的类型别名
-        let chosen = device
-            .supported_input_configs()
-            .map_err(|e| e.to_string())?
-            .find(|r| {
-                r.min_sample_rate() <= rate
-                    && rate <= r.max_sample_rate()
-                    && matches!(
-                        r.sample_format(),
-                        cpal::SampleFormat::I16 | cpal::SampleFormat::F32
-                    )
-            })
-            .map(|r| r.with_sample_rate(rate))
-            .ok_or_else(|| "麦克风不支持 16 kHz 输入".to_string())?;
-        let config: cpal::StreamConfig = chosen.config();
+        // 16 kHz 是上游 ASR 的期望格式；但 WASAPI/APO 端点（如 Realtek 麦克风
+        // 阵列）经常只暴露 48 kHz 共享格式。优先拿 16 kHz；拿不到就按设备
+        // 支持的采样率采集，松手前再线性重采样到 16 kHz——不能因为端点不
+        // 支持 16 kHz 就让「按住说话」整条路径失效。
+        let chosen = select_input_config(&device)?;
+        let source_rate = chosen.sample_rate();
+        let (format, config) = (chosen.sample_format(), chosen.config());
         let channels = usize::from(config.channels).max(1);
         let stop = Arc::new(AtomicBool::new(false));
         let samples = Arc::new(Mutex::new(Vec::<i16>::new()));
         let last_voice = Arc::new(Mutex::new(None::<Instant>));
         let voice_seen = Arc::new(AtomicBool::new(false));
-        // `StreamConfig` 是 Copy：两条分支各拿一份；`device` 被移进这个
+        let max_samples = source_rate as usize * MAX_RECORD_SECS as usize;
+        tracing::info!(
+            target: "desk_pet",
+            source_rate,
+            target_rate = SAMPLE_RATE,
+            channels,
+            "麦克风输入流配置"
+        );
+        // StreamConfig 是 Copy：两条分支各拿一份；device 被移进这个
         // 闭包，输入流连同回调一起只活在本函数起的那个线程里。
-        let format = chosen.sample_format();
         let capture = {
             let samples = Arc::clone(&samples);
             let last_voice = Arc::clone(&last_voice);
@@ -129,6 +172,7 @@ impl Recorder {
                                         data.iter().step_by(channels).copied(),
                                         &last_voice,
                                         &voice_seen,
+                                        max_samples,
                                     )
                                 }
                             },
@@ -148,7 +192,13 @@ impl Recorder {
                                         .iter()
                                         .step_by(channels)
                                         .map(|&v| (v.clamp(-1.0, 1.0) * 32767.0) as i16);
-                                    push_samples(&samples, converted, &last_voice, &voice_seen)
+                                    push_samples(
+                                        &samples,
+                                        converted,
+                                        &last_voice,
+                                        &voice_seen,
+                                        max_samples,
+                                    )
                                 }
                             },
                             |e| tracing::warn!(target: "desk_pet", error = %e, "麦克风回调错误"),
@@ -188,7 +238,17 @@ impl Recorder {
             thread: Some(thread),
             last_voice,
             voice_seen,
+            source_rate,
+            max_samples,
         })
+    }
+
+    /// 录音是否已经达到 120 秒上限（按源采样率计，重采样在松手时做）。
+    fn is_full(&self) -> bool {
+        self.samples
+            .lock()
+            .map(|g| g.len() >= self.max_samples)
+            .unwrap_or(false)
     }
 
     /// 停麦并取回样本（会 join 那个短线程，最多十几毫秒）。
@@ -197,10 +257,12 @@ impl Recorder {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        self.samples
+        let raw = self
+            .samples
             .lock()
             .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        resample_linear(&raw, self.source_rate, SAMPLE_RATE)
     }
 }
 
@@ -215,10 +277,11 @@ fn push_samples(
     values: impl Iterator<Item = i16>,
     last_voice: &Arc<Mutex<Option<Instant>>>,
     voice_seen: &Arc<AtomicBool>,
+    max_samples: usize,
 ) {
     if let Ok(mut g) = samples.lock() {
         for value in values {
-            if g.len() >= MAX_SAMPLES {
+            if g.len() >= max_samples {
                 break;
             }
             g.push(value);
@@ -371,11 +434,7 @@ fn always_tick(now: Instant) {
         if !rec.voice_seen.load(Ordering::SeqCst) {
             return false; // 全静音段不送识别
         }
-        let full = rec
-            .samples
-            .lock()
-            .map(|s| s.len() >= MAX_SAMPLES)
-            .unwrap_or(false);
+        let full = rec.is_full();
         let silence = rec
             .last_voice
             .lock()
