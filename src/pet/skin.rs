@@ -39,7 +39,7 @@ fn catalog() -> Option<ModelCatalog> {
     super::caps::get().catalog.catalog()
 }
 
-/// 当前皮肤的相对路径；`None` = 用出厂 `bai`。
+/// 用户保存的皮肤相对路径。
 pub fn current() -> Option<String> {
     super::state::skin()
 }
@@ -67,8 +67,21 @@ pub fn take() -> Option<String> {
 /// `None` = 模型目录能力不可用——**窗不该开**（调用方如实报错，不猜路径）。
 pub fn model_path() -> Option<PathBuf> {
     let catalog = catalog()?;
-    let rel = current().unwrap_or_else(|| catalog.builtin_rel_path.clone());
-    Some(catalog.root.join(rel))
+    if let Some(rel) = current() {
+        return Some(catalog.root.join(rel));
+    }
+    let builtin = catalog.root.join(&catalog.builtin_rel_path);
+    if builtin.is_file() {
+        return Some(builtin);
+    }
+    // 无皮套发行版的首个模型来自用户导入的模型库。
+    catalog
+        .entries
+        .iter()
+        .filter(|entry| catalog.root.join(&entry.rel_path).is_file())
+        .min_by(|left, right| left.rel_path.cmp(&right.rel_path))
+        .map(|entry| catalog.root.join(&entry.rel_path))
+        .or(Some(builtin))
 }
 
 /// 模型 id（一级目录名），给菜单当显示名。
