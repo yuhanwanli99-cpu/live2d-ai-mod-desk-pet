@@ -35,8 +35,38 @@ use super::win32::*;
 use super::window_rect;
 use crate::config::{DeskPetConfig, HitMode};
 
-/// 60 Hz 节拍（16.667 ms）。
-const TICK: Duration = Duration::from_micros(16_667);
+/// 动作和口型维持 60 Hz，桌面分层窗口默认每秒提交 30 帧。
+fn present_hz(value: Option<&str>) -> u32 {
+    if value == Some("60") { 60 } else { 30 }
+}
+
+fn wait_for_messages(timeout: Duration) -> Result<(), String> {
+    const QS_ALLINPUT: u32 = 0x04ff;
+    const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+    let millis = timeout.as_micros().div_ceil(1000) as u32;
+    let result = unsafe {
+        MsgWaitForMultipleObjectsEx(
+            0,
+            std::ptr::null(),
+            millis,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        )
+    };
+    if result == u32::MAX {
+        Err(last_os().to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn p95_ms(samples: &mut [Duration]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let index = (samples.len() * 95).div_ceil(100) - 1;
+    samples.select_nth_unstable(index).1.as_secs_f64() * 1000.0
+}
 /// 一轮循环最多补几步：慢机不追帧，但待机速度仍接近真实时间。
 const MAX_STEPS_PER_FRAME: u32 = 3;
 /// 单轮最多吸收的挂起时间（避免长阻塞后一次补几十步）。
@@ -441,19 +471,23 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         "宠物窗已创建（无边框 / 置顶按配置 / 命中按 alpha / 不进 Alt+Tab）"
     );
 
-    // 5) 帧循环：非阻塞抽消息 + 时间累加器补 1/60 步 + 16.67ms 节拍。
-    let mut next_tick = Instant::now() + TICK;
-    let mut last = Instant::now();
-    let mut accumulated = Duration::ZERO;
+    let fps_limit = present_hz(std::env::var("LIVE2D_AI_DESK_PET_FPS").ok().as_deref());
+    let interval = Duration::from_secs_f64(1.0 / f64::from(fps_limit));
     let step = Duration::from_secs_f32(FIXED_DT_60HZ);
-    let mut frames: u64 = 0;
-    let mut render_time = Duration::ZERO;
-    let mut sample_started = Instant::now();
-    let mut sample_frames = 0;
+    let mut last_frame = Instant::now();
+    let mut next_frame = last_frame + interval;
+    let mut accumulated = Duration::ZERO;
+    let mut sample_started = last_frame;
+    let mut submit = Vec::new();
+    let mut readback = Vec::new();
+    let mut hit_map = Vec::new();
+    let mut present = Vec::new();
+    let mut frame_time = Vec::new();
+    let mut frame = first;
     let mut was_visible = true;
     loop {
         if !pump_messages()? {
-            break; // WM_QUIT：窗口已销毁
+            break;
         }
         let visible = unsafe { IsWindowVisible(window.hwnd) != 0 };
         let now = Instant::now();
@@ -463,31 +497,46 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
                 tracing::info!(
                     target: "desk_pet",
                     visible = was_visible,
-                    fps = sample_frames as f64 / elapsed.as_secs_f64(),
-                    frames = sample_frames,
+                    fps_limit,
+                    fps = frame_time.len() as f64 / elapsed.as_secs_f64(),
+                    frames = frame_time.len(),
+                    sample_s = elapsed.as_secs_f64(),
+                    submit_p95_ms = p95_ms(&mut submit),
+                    readback_p95_ms = p95_ms(&mut readback),
+                    hit_p95_ms = p95_ms(&mut hit_map),
+                    present_p95_ms = p95_ms(&mut present),
+                    frame_p95_ms = p95_ms(&mut frame_time),
                     "宠物窗提交帧率"
                 );
             }
             sample_started = now;
-            sample_frames = 0;
+            submit.clear();
+            readback.clear();
+            hit_map.clear();
+            present.clear();
+            frame_time.clear();
         }
         if !visible {
             was_visible = false;
             accumulated = Duration::ZERO;
-            last = now;
-            next_tick = now + TICK;
-            std::thread::sleep(Duration::from_millis(100));
+            wait_for_messages(Duration::from_millis(100))?;
             continue;
         }
         if !was_visible {
             was_visible = true;
             accumulated = step;
-            last = now;
+            last_frame = now;
+            next_frame = now;
         }
-        super::skin::apply_pending(&mut renderer); // 换肤失败只记日志，旧皮套照跑
-        let now = Instant::now();
-        accumulated += (now - last).min(MAX_CATCH_UP);
-        last = now;
+        if now < next_frame {
+            wait_for_messages(next_frame - now)?;
+            continue;
+        }
+
+        next_frame = (next_frame + interval).max(now);
+        super::skin::apply_pending(&mut renderer);
+        accumulated += (now - last_frame).min(MAX_CATCH_UP);
+        last_frame = now;
         let mut steps = 0;
         while accumulated >= step && steps < MAX_STEPS_PER_FRAME {
             super::bridge::update_renderer(&mut renderer)
@@ -495,41 +544,41 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
             accumulated -= step;
             steps += 1;
         }
-        if steps > 0 {
-            let started = Instant::now();
-            let mut frame = renderer
-                .render_frame()
-                .map_err(|e| format!("渲染失败: {e}"))?;
-            if config.hit == HitMode::Window {
-                super::raise_alpha_floor_for_window_mode(&mut frame);
-            }
-            companion.tick(&mut frame); // 气泡画进同一帧（上屏前）
-            hit::refresh_map(&frame); // 命中表读最近一帧，含气泡像素
-            window.present(&frame, super::live::opacity(), chroma)?;
-            render_time += started.elapsed();
-            frames += 1;
-            sample_frames += 1;
+        if steps == MAX_STEPS_PER_FRAME {
+            accumulated = accumulated.min(step);
         }
-        // 节拍：睡到下一个刻度；落后就重排基准（不补帧、不忙等）。
-        let now = Instant::now();
-        if next_tick > now {
-            std::thread::sleep(next_tick - now);
-            next_tick += TICK;
-        } else {
-            next_tick = now + TICK;
+        let (submit_time, readback_time) = renderer
+            .render_into_profiled(&mut frame)
+            .map_err(|e| format!("渲染失败: {e}"))?;
+        if config.hit == HitMode::Window {
+            super::raise_alpha_floor_for_window_mode(&mut frame);
         }
-    }
-    if frames > 0 {
-        let avg_ms = render_time.as_secs_f64() * 1000.0 / frames as f64;
-        let origin = hit::origin();
-        tracing::info!(
-            target: "desk_pet",
-            frames,
-            avg_ms,
-            origin_x = origin.x,
-            origin_y = origin.y,
-            "宠物窗渲染统计（origin = 拖动后最终位置）"
-        );
+        companion.tick(&mut frame);
+        let start = Instant::now();
+        hit::refresh_map(&frame);
+        hit_map.push(start.elapsed());
+        let start = Instant::now();
+        window.present(&frame, super::live::opacity(), chroma)?;
+        present.push(start.elapsed());
+        submit.push(submit_time);
+        readback.push(readback_time);
+        frame_time.push(now.elapsed());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_rate_limit_and_percentile() {
+        assert_eq!(present_hz(None), 30);
+        assert_eq!(present_hz(Some("60")), 60);
+        assert_eq!(present_hz(Some("120")), 30);
+        assert_eq!(p95_ms(&mut []), 0.0);
+        let mut samples =
+            std::array::from_fn::<_, 100, _>(|i| Duration::from_millis(100 - i as u64));
+        assert_eq!(p95_ms(&mut samples), 95.0);
+    }
 }

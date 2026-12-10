@@ -250,6 +250,13 @@ unsafe extern "system" {
         lparam: Lparam,
     ) -> Lresult;
     pub(super) fn PeekMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32, remove: u32) -> Bool;
+    pub(super) fn MsgWaitForMultipleObjectsEx(
+        count: u32,
+        handles: *const *mut std::ffi::c_void,
+        timeout_ms: u32,
+        wake_mask: u32,
+        flags: u32,
+    ) -> u32;
     pub(super) fn TranslateMessage(msg: *const Msg) -> Bool;
     pub(super) fn DispatchMessageW(msg: *const Msg) -> Lresult;
     pub(super) fn ShowWindow(hwnd: Hwnd, cmd: i32) -> Bool;

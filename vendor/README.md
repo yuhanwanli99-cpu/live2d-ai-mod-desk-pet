@@ -18,10 +18,10 @@ workspace 成员之外（本仓 `cargo test` 只跑桌宠包本身，不跑这�
 - **内容性质**：源码等文件与上表 rev 的 `crates/<crate>/` **逐字节一致**
   （vendoring 时 `git hash-object` 对 `git ls-tree -r <rev>` 逐文件校验：
   上游 51 个文件中 **48 个**字节一致；另 3 个 `Cargo.toml` 只显式化 workspace 字段）。
-- **本目录内唯一改动**：各 `Cargo.toml` 把平台仓 workspace 继承字段
+- **冻结副本初始化时的改动**：各 `Cargo.toml` 把平台仓 workspace 继承字段
   （version / edition / rust-version / authors / license / lints）显式展开；
   另新增各目录的 `VENDOR.md`（来源说明）与两个 AGPL crate 的 `LICENSE`
-  全文副本（平台仓根 `LICENSE` 的拷贝）。**源码（`src/`）一个字都没改。**
+  全文副本（平台仓根 `LICENSE` 的拷贝）。初始化时未改源码。
 - **外部依赖不在 vendor 内**：`l2d` 的 `ayagami` / `ayagami-render`
   （上游 git pin `640ae4b1…`）与 `wgpu 29` / `glam` / `pollster` /
   `image` 等仍走上游与 crates.io；`live2d-ai-mod-system` /
@@ -29,6 +29,9 @@ workspace 成员之外（本仓 `cargo test` 只跑桌宠包本身，不跑这�
 - **只 vendor 这三只**：平台仓其它 crate（`live2d-ai-core` /
   `live2d-ai-desktop` / `live2d-ai-runtime` / `l2d-preset` /
   `l2d-wasm-demo` / 其它 Mod）**不**拷进来。
+
+桌宠渲染复审后，`l2d` 的三处渲染文件采用了本体已有的读回复用实现。变更和来源见
+[l2d/VENDOR.md](l2d/VENDOR.md)。其余源码仍使用上表的冻结版本。
 
 ## 为什么 vendor（而不是 git pin / path 指平台仓）
 

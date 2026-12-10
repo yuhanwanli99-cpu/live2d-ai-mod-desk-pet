@@ -8,13 +8,13 @@
 //! （[`RenderError::InvalidSize`]）；resize 重建目标纹理并同步渲染核心视口。
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ayagami_render::texture::Texture;
 use glam::u32::UVec2;
 
-use super::{
-    GpuContext, ModelRendererCore, RenderError, RenderTier, RgbaFrame, readback_rgba, validate_size,
-};
+use super::readback::RgbaReadback;
+use super::{GpuContext, ModelRendererCore, RenderError, RenderTier, RgbaFrame, validate_size};
 use crate::model::LoadedModel;
 
 /// headless 离屏渲染器（便利层）。
@@ -22,6 +22,7 @@ pub struct OffscreenRenderer {
     gpu: Arc<GpuContext>,
     core: ModelRendererCore,
     target: Texture,
+    readback: Option<RgbaReadback>,
     width: u32,
     height: u32,
 }
@@ -96,6 +97,7 @@ impl OffscreenRenderer {
             gpu,
             core,
             target,
+            readback: None,
             width,
             height,
         })
@@ -128,6 +130,7 @@ impl OffscreenRenderer {
             return Ok(());
         }
         self.target = create_target(&self.gpu, width, height);
+        self.readback = None;
         self.core.set_viewport(width, height)?;
         self.width = width;
         self.height = height;
@@ -154,9 +157,33 @@ impl OffscreenRenderer {
     ///
     /// 读回语义见模块文档（诚实命名阻塞：无伪造超时预算）。
     pub fn render_frame(&mut self) -> Result<RgbaFrame, RenderError> {
+        let mut frame = RgbaFrame {
+            width: self.width,
+            height: self.height,
+            pixels: Vec::new(),
+        };
+        self.render_into_profiled(&mut frame)?;
+        Ok(frame)
+    }
+
+    /// 分别返回 CPU 编码与提交的耗时，以及转换、读回和等 GPU 完成的耗时。
+    /// 调用方可复用上一帧的像素缓冲。
+    pub fn render_into_profiled(
+        &mut self,
+        frame: &mut RgbaFrame,
+    ) -> Result<(Duration, Duration), RenderError> {
+        let start = Instant::now();
         self.core
-            .render_to_view(&self.target.view, self.target.texture.format())?;
-        readback_rgba(&self.gpu, &self.target)
+            .render_to_view_submit(&self.target.view, self.target.texture.format())?;
+        let submit = start.elapsed();
+        let start = Instant::now();
+        frame.width = self.width;
+        frame.height = self.height;
+        frame.pixels.clear();
+        self.readback
+            .get_or_insert_with(|| RgbaReadback::new(&self.gpu, &self.target))
+            .append(&self.gpu, &mut frame.pixels)?;
+        Ok((submit, start.elapsed()))
     }
 }
 
