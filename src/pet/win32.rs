@@ -253,6 +253,7 @@ unsafe extern "system" {
     pub(super) fn TranslateMessage(msg: *const Msg) -> Bool;
     pub(super) fn DispatchMessageW(msg: *const Msg) -> Lresult;
     pub(super) fn ShowWindow(hwnd: Hwnd, cmd: i32) -> Bool;
+    pub(super) fn IsWindowVisible(hwnd: Hwnd) -> Bool;
     pub(super) fn DestroyWindow(hwnd: Hwnd) -> Bool;
     pub(super) fn PostQuitMessage(code: i32);
     pub(super) fn GetSystemMetrics(index: i32) -> i32;

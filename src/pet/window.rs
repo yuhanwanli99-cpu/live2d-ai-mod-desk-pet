@@ -372,6 +372,7 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         "宠物窗布局"
     );
 
+    let startup = Instant::now();
     // 2) 离屏渲染器 + 皮套包（沿用「唯一模型根」：cwd / exe 旁的 assets/models/bai）。
     let mut renderer = OffscreenRenderer::new(width as u32, height as u32)
         .map_err(|e| format!("离屏渲染器创建失败: {e}"))?;
@@ -436,6 +437,7 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     tracing::info!(
         target: "desk_pet",
         ex_style,
+        first_frame_ms = startup.elapsed().as_millis() as u64,
         "宠物窗已创建（无边框 / 置顶按配置 / 命中按 alpha / 不进 Alt+Tab）"
     );
 
@@ -446,9 +448,41 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     let step = Duration::from_secs_f32(FIXED_DT_60HZ);
     let mut frames: u64 = 0;
     let mut render_time = Duration::ZERO;
+    let mut sample_started = Instant::now();
+    let mut sample_frames = 0;
+    let mut was_visible = true;
     loop {
         if !pump_messages()? {
             break; // WM_QUIT：窗口已销毁
+        }
+        let visible = unsafe { IsWindowVisible(window.hwnd) != 0 };
+        let now = Instant::now();
+        let elapsed = now.duration_since(sample_started);
+        if visible != was_visible || elapsed >= Duration::from_secs(5) {
+            if elapsed >= Duration::from_millis(250) {
+                tracing::info!(
+                    target: "desk_pet",
+                    visible = was_visible,
+                    fps = sample_frames as f64 / elapsed.as_secs_f64(),
+                    frames = sample_frames,
+                    "宠物窗提交帧率"
+                );
+            }
+            sample_started = now;
+            sample_frames = 0;
+        }
+        if !visible {
+            was_visible = false;
+            accumulated = Duration::ZERO;
+            last = now;
+            next_tick = now + TICK;
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if !was_visible {
+            was_visible = true;
+            accumulated = step;
+            last = now;
         }
         super::skin::apply_pending(&mut renderer); // 换肤失败只记日志，旧皮套照跑
         let now = Instant::now();
@@ -474,6 +508,7 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
             window.present(&frame, super::live::opacity(), chroma)?;
             render_time += started.elapsed();
             frames += 1;
+            sample_frames += 1;
         }
         // 节拍：睡到下一个刻度；落后就重排基准（不补帧、不忙等）。
         let now = Instant::now();
