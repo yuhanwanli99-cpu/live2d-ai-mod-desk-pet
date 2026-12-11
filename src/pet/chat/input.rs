@@ -3,9 +3,10 @@ use super::*;
 use crate::pet::{bridge, runtime};
 
 pub(super) fn text_of(control: Hwnd) -> String {
-    let limit = unsafe { GetWindowTextLengthW(control) }.clamp(0, 8192);
-    let mut text = vec![0; limit as usize + 1];
-    let written = unsafe { GetWindowTextW(control, text.as_mut_ptr(), limit + 1) };
+    // 按原生输入框的实际长度读取，保留共享草稿的全文。
+    let length = unsafe { GetWindowTextLengthW(control) }.max(0);
+    let mut text = vec![0; length as usize + 1];
+    let written = unsafe { GetWindowTextW(control, text.as_mut_ptr(), length + 1) };
     String::from_utf16_lossy(&text[..written.max(0) as usize])
 }
 
@@ -128,12 +129,38 @@ fn shift_down() -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::submission;
+    use super::*;
 
     #[test]
     fn enter_during_ime_composition_keeps_the_draft() {
         assert_eq!(submission(" 中文词 ", true), None);
         assert_eq!(submission(" 中文词 ", false), Some("中文词"));
         assert_eq!(submission("  ", false), None);
+    }
+
+    #[test]
+    fn native_edit_reads_the_full_shared_draft() {
+        let draft = format!("{}ab", "草".repeat(32 * 1024 / 3));
+        assert_eq!(draft.len(), 32 * 1024);
+        let control = unsafe {
+            CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide(&draft).as_ptr(),
+                WS_POPUP | ES_MULTILINE,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!control.is_null());
+        let read_back = text_of(control);
+        unsafe { DestroyWindow(control) };
+        assert_eq!(read_back, draft);
     }
 }
