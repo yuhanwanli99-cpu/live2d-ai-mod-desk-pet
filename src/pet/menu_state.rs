@@ -7,6 +7,7 @@
 //! `mods.desk-pet.config`，其余显示/语音/会话框开关**不写任何配置文件**
 //! （尤其不写 `live2d-ai.toml`）。缺省：语音输入 = 关闭。
 
+use crate::config::HitMode;
 use std::sync::Mutex;
 
 /// 语音输入三档，同一时间只有一档打勾。
@@ -54,6 +55,9 @@ pub enum Command {
     Skin(usize),
     ChatToggle,
     ChatTopmost(bool),
+    HidePet,
+    Hit(HitMode),
+    Exit,
 }
 
 // ── 命令 ID（TPM_RETURNCMD 直接返回这个数；皮肤段从 100 起） ──
@@ -68,6 +72,11 @@ pub const ID_VOICE_ALWAYS: usize = 22;
 pub const ID_CHAT_TOGGLE: usize = 30;
 pub const ID_CHAT_TOPMOST: usize = 31;
 pub const ID_CHAT_NOTOPMOST: usize = 32;
+pub const ID_HIDE_PET: usize = 40;
+pub const ID_HIT_OPAQUE: usize = 41;
+pub const ID_HIT_WINDOW: usize = 42;
+pub const ID_HIT_THROUGH: usize = 43;
+pub const ID_EXIT: usize = 44;
 pub const ID_SKIN_BASE: usize = 100;
 /// 皮肤段的上界（命令空间有界，越界 ID 一律不认）。
 pub const ID_SKIN_MAX: usize = ID_SKIN_BASE + 64;
@@ -87,6 +96,11 @@ impl Command {
             ID_CHAT_TOGGLE => Self::ChatToggle,
             ID_CHAT_TOPMOST => Self::ChatTopmost(true),
             ID_CHAT_NOTOPMOST => Self::ChatTopmost(false),
+            ID_HIDE_PET => Self::HidePet,
+            ID_HIT_OPAQUE => Self::Hit(HitMode::Opaque),
+            ID_HIT_WINDOW => Self::Hit(HitMode::Window),
+            ID_HIT_THROUGH => Self::Hit(HitMode::Through),
+            ID_EXIT => Self::Exit,
             n if (ID_SKIN_BASE..ID_SKIN_MAX).contains(&n) => Self::Skin(n - ID_SKIN_BASE),
             _ => return None,
         })
@@ -158,7 +172,12 @@ pub fn apply(command: &Command) {
         Command::ChatToggle => s.chat_open = !s.chat_open,
         Command::ChatTopmost(on) => s.chat_topmost = *on,
         // 置顶的实际状态在 live.rs / config 里，皮肤在 skin.rs 里。
-        Command::TopmostToggle | Command::BackToWeb | Command::Skin(_) => {}
+        Command::TopmostToggle
+        | Command::BackToWeb
+        | Command::Skin(_)
+        | Command::HidePet
+        | Command::Hit(_)
+        | Command::Exit => {}
     });
 }
 
@@ -286,6 +305,18 @@ pub fn build(state: &MenuState, topmost: bool, skins: &[String], active_skin: us
                     state.chat_open && !state.chat_topmost,
                     state.chat_open,
                 ),
+            ],
+        },
+        Group {
+            label: "角色窗口".to_string(),
+            command: None,
+            checked: false,
+            children: vec![
+                entry("隐藏角色（可从启动器恢复）", ID_HIDE_PET, false, true),
+                entry("仅命中角色像素", ID_HIT_OPAQUE, false, true),
+                entry("命中整个窗口", ID_HIT_WINDOW, false, true),
+                entry("整窗穿透（可从启动器恢复）", ID_HIT_THROUGH, false, true),
+                entry("退出桌宠", ID_EXIT, false, true),
             ],
         },
     ]

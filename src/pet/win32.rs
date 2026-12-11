@@ -52,6 +52,11 @@ pub(crate) const WM_DESTROY: u32 = 0x0002;
 pub(crate) const WM_CLOSE: u32 = 0x0010;
 pub(crate) const WM_QUIT: u32 = 0x0012;
 pub(crate) const SW_SHOWNOACTIVATE: i32 = 4;
+pub(crate) const SW_HIDE: i32 = 0;
+pub(crate) const SW_RESTORE: i32 = 9;
+/// 启动器按 PID 和窗口类发送，桌宠线程自行恢复。
+pub(crate) const WM_REVEAL_PET: u32 = 0x8000 + 43;
+pub(crate) const GWL_EXSTYLE: i32 = -20;
 pub(crate) const SM_CXSCREEN: i32 = 0;
 pub(crate) const SM_CYSCREEN: i32 = 1;
 
@@ -95,6 +100,16 @@ pub(crate) const WM_SIZE: u32 = 0x0005;
 pub(crate) const WM_SETFONT: u32 = 0x0030;
 pub(crate) const WM_DPICHANGED: u32 = 0x02E0;
 pub(crate) const WS_CHILD: u32 = 0x4000_0000;
+pub(crate) const WS_TABSTOP: u32 = 0x0001_0000;
+pub(crate) const ES_AUTOHSCROLL: u32 = 0x0080;
+pub(crate) const WM_COMMAND: u32 = 0x0111;
+pub(crate) const WM_GETDLGCODE: u32 = 0x0087;
+pub(crate) const WM_KEYDOWN: u32 = 0x0100;
+pub(crate) const WM_CHAR: u32 = 0x0102;
+pub(crate) const WM_IME_STARTCOMPOSITION: u32 = 0x010D;
+pub(crate) const WM_IME_ENDCOMPOSITION: u32 = 0x010E;
+pub(crate) const VK_RETURN: usize = 0x0D;
+pub(crate) const DLGC_WANTMESSAGE: isize = 4;
 pub(crate) const WS_VSCROLL: u32 = 0x0020_0000;
 pub(crate) const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 pub(crate) const ES_MULTILINE: u32 = 0x0004;
@@ -260,6 +275,13 @@ unsafe extern "system" {
     pub(super) fn TranslateMessage(msg: *const Msg) -> Bool;
     pub(super) fn DispatchMessageW(msg: *const Msg) -> Lresult;
     pub(super) fn ShowWindow(hwnd: Hwnd, cmd: i32) -> Bool;
+    pub(super) fn SetFocus(hwnd: Hwnd) -> Hwnd;
+    pub(super) fn EnableWindow(hwnd: Hwnd, enabled: Bool) -> Bool;
+    pub(super) fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, limit: i32) -> i32;
+    pub(super) fn IsDialogMessageW(hwnd: Hwnd, msg: *mut Msg) -> Bool;
+    pub(super) fn IsIconic(hwnd: Hwnd) -> Bool;
+    pub(super) fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
+    pub(super) fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
     pub(super) fn IsWindowVisible(hwnd: Hwnd) -> Bool;
     pub(super) fn DestroyWindow(hwnd: Hwnd) -> Bool;
     pub(super) fn PostQuitMessage(code: i32);
@@ -328,6 +350,29 @@ unsafe extern "system" {
     pub(super) fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
     pub(super) fn SendMessageW(hwnd: Hwnd, message: u32, wparam: Wparam, lparam: Lparam)
     -> Lresult;
+}
+
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    pub(super) fn SetWindowSubclass(
+        hwnd: Hwnd,
+        proc: unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam, usize, usize) -> Lresult,
+        id: usize,
+        data: usize,
+    ) -> Bool;
+    pub(super) fn DefSubclassProc(hwnd: Hwnd, msg: u32, wp: Wparam, lp: Lparam) -> Lresult;
+}
+
+#[link(name = "imm32")]
+unsafe extern "system" {
+    pub(super) fn ImmGetContext(hwnd: Hwnd) -> Handle;
+    pub(super) fn ImmReleaseContext(hwnd: Hwnd, ctx: Handle) -> Bool;
+    pub(super) fn ImmGetCompositionStringW(
+        ctx: Handle,
+        index: u32,
+        data: *mut c_void,
+        bytes: u32,
+    ) -> i32;
 }
 
 #[link(name = "gdi32")]

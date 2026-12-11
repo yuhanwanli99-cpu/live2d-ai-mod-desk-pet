@@ -43,10 +43,8 @@ impl Companion {
         }
     }
 
-    /// 在 `renderer.render_frame()` 之后、`hit::refresh_map` / `present` 之前调。
-    pub fn tick(&mut self, frame: &mut RgbaFrame) {
-        let now = Instant::now();
-
+    /// 桌宠隐藏时也要维持事件、录音计时和独立会话窗口。
+    pub fn tick(&mut self, now: Instant) {
         // 0) D3：抽干前端事实流（hub 通道），转成气泡事实。
         if let Some(rx) = &self.frontend {
             while let Some(item) = rx.try_recv() {
@@ -86,8 +84,9 @@ impl Companion {
 
         // 4) 简易会话框按菜单状态开 / 关 / 置顶 / 重绘（独立于角色窗）。
         super::chat::poll();
+    }
 
-        // 5) 画进这一帧：两块气泡各自受菜单开关控制，像素同时进命中表。
+    pub fn overlay(&mut self, frame: &mut RgbaFrame) {
         let state = menu_state::get();
         let (show_user, show_ai) = menu_state::bubble_visibility(&state);
         let mut dpi = unsafe { GetDpiForWindow(self.pet_hwnd) };

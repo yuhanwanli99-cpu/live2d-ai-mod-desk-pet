@@ -152,6 +152,24 @@ mod platform {
         with_state(|state| state.map.refresh(frame));
     }
 
+    pub fn mode() -> HitMode {
+        with_state(|state| state.mode).unwrap_or(HitMode::Opaque)
+    }
+
+    pub fn set_mode(hwnd: Hwnd, mode: HitMode) {
+        with_state(|state| state.mode = mode);
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let through = WS_EX_TRANSPARENT as isize;
+            let style = if mode == HitMode::Through {
+                style | through
+            } else {
+                style & !through
+            };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        }
+    }
+
     /// 当前窗左上角（屏幕像素）。窗口创建后到 `install` 之前返回 `(0,0)`。
     pub fn origin() -> Point {
         with_state(|state| state.origin).unwrap_or_default()
@@ -308,7 +326,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{handle, install, origin, refresh_map};
+pub use platform::{handle, install, mode, origin, refresh_map, set_mode};
 
 #[cfg(test)]
 mod tests {

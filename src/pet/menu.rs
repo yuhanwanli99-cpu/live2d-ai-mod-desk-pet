@@ -85,6 +85,9 @@ enum Effect {
     Skin(usize),
     Voice,
     Chat,
+    HidePet,
+    Hit(crate::config::HitMode),
+    Exit,
 }
 
 #[must_use]
@@ -95,6 +98,9 @@ fn effect_of(command: &Command) -> Effect {
         Command::Skin(i) => Effect::Skin(*i),
         Command::Voice(_) => Effect::Voice,
         Command::ChatToggle | Command::ChatTopmost(_) => Effect::Chat,
+        Command::HidePet => Effect::HidePet,
+        Command::Hit(mode) => Effect::Hit(*mode),
+        Command::Exit => Effect::Exit,
         Command::DialogToggle | Command::UserToggle | Command::AiToggle => Effect::None,
     }
 }
@@ -121,14 +127,19 @@ fn dispatch(hwnd: Hwnd, command: Command, skins: &[(String, String)]) {
             tracing::info!(target: "desk_pet", on = next, "右键「置顶 / 取消置顶」");
         }
         Effect::BackToWeb => {
-            let outcome = apply(Mode::Web);
-            tracing::info!(
-                target: "desk_pet",
-                ok = outcome.ok,
-                reason = outcome.reason.as_deref().unwrap_or(""),
-                "右键「回到 web 版本」"
-            );
+            let _ = std::thread::Builder::new()
+                .name("desk-pet-main-window".into())
+                .spawn(|| {
+                    apply(Mode::Web);
+                });
         }
+        Effect::HidePet => unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        },
+        Effect::Hit(mode) => super::hit::set_mode(hwnd, mode),
+        Effect::Exit => unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        },
         Effect::Skin(index) => {
             if let Some((name, rel)) = skins.get(index) {
                 skin::select(rel);
@@ -149,7 +160,13 @@ pub fn show(hwnd: Hwnd, cx: i32, cy: i32, on_pet: bool) -> Lresult {
     let topmost = live::get().always_on_top;
     let skins = skin::installed();
     let names: Vec<String> = skins.iter().map(|(name, _)| name.clone()).collect();
-    let groups = menu_state::build(&state, topmost, &names, skin::active_index(&skins));
+    let mut groups = menu_state::build(&state, topmost, &names, skin::active_index(&skins));
+    let active = super::hit::mode();
+    for entry in groups.iter_mut().flat_map(|group| &mut group.children) {
+        if let Some(Command::Hit(mode)) = Command::from_id(entry.id) {
+            entry.checked = mode == active;
+        }
+    }
     let mut at = Point { x: cx, y: cy };
     // SAFETY: 菜单句柄由本函数创建，父菜单最后按一次 DestroyMenu 递归销毁；
     // `labels` 里所有宽字符串在整个菜单构建期间存活；`at` 是栈上 POINT。
@@ -203,15 +220,16 @@ mod tests {
     }
 
     #[test]
-    fn six_groups_and_their_submenu_item_counts() {
+    fn menu_groups_and_their_submenu_item_counts() {
         let skins = [("bai".to_string(), "bai/runtime/bai.model3.json".to_string())];
         let names: Vec<String> = skins.iter().map(|(n, _)| n.clone()).collect();
         let groups = menu_state::build(&menu_state::MenuState::default(), true, &names, 0);
-        assert_eq!(groups.len(), 6);
+        assert_eq!(groups.len(), 7);
         assert_eq!(groups[0].children.len(), 3, "对话框：总开关 + 两个子开关");
         assert_eq!(groups[3].children.len(), 3, "语音：常开 / 长按 / 关闭");
         assert_eq!(groups[4].children.len(), 1, "皮肤：一项一个模型");
         assert_eq!(groups[5].children.len(), 3, "会话框：开/关 + 置顶/非置顶");
         assert!(groups[1].children.is_empty() && groups[2].children.is_empty());
+        assert_eq!(groups[6].children.len(), 5);
     }
 }

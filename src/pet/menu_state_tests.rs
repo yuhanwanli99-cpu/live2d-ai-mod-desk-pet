@@ -23,11 +23,11 @@ fn default_state_has_voice_off_and_both_bubbles_on() {
 }
 
 #[test]
-fn six_groups_are_all_present_in_the_order_of_the_plan() {
+fn groups_are_all_present_in_the_order_of_the_plan() {
     let _guard = crate::pet::test_guard();
     reset();
     let groups = build(&get(), true, &["bai".to_string()], 0);
-    assert_eq!(groups.len(), 6);
+    assert_eq!(groups.len(), 7);
     assert_eq!(
         labels(&groups),
         vec![
@@ -37,10 +37,11 @@ fn six_groups_are_all_present_in_the_order_of_the_plan() {
             "开启语音输入",
             "切换皮肤",
             "简易会话框",
+            "角色窗口",
         ]
     );
     // 不许回到旧版那五项。
-    for forbidden in ["淡一点", "浓一点", "打开对话", "退出", "透明度"] {
+    for forbidden in ["淡一点", "浓一点", "打开对话", "透明度"] {
         assert!(
             !groups.iter().any(|g| g.label.contains(forbidden)),
             "菜单里不该还有 {forbidden}"

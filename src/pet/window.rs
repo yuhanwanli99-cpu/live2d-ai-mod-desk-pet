@@ -136,6 +136,22 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
+        WM_REVEAL_PET => {
+            if hit::mode() == HitMode::Through {
+                hit::set_mode(hwnd, HitMode::Opaque);
+            }
+            unsafe {
+                ShowWindow(
+                    hwnd,
+                    if IsIconic(hwnd) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOWNOACTIVATE
+                    },
+                );
+            }
+            1
+        }
         _ => {
             if let Some(result) = hit::handle(hwnd, message, lparam) {
                 return result;
@@ -362,8 +378,10 @@ fn pump_messages() -> Result<bool, String> {
             return Ok(false);
         }
         unsafe {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            if !super::chat::translate(&mut msg) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     }
 }
@@ -489,8 +507,9 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         if !pump_messages()? {
             break;
         }
-        let visible = unsafe { IsWindowVisible(window.hwnd) != 0 };
+        let visible = unsafe { IsWindowVisible(window.hwnd) != 0 && IsIconic(window.hwnd) == 0 };
         let now = Instant::now();
+        companion.tick(now);
         let elapsed = now.duration_since(sample_started);
         if visible != was_visible || elapsed >= Duration::from_secs(5) {
             if elapsed >= Duration::from_millis(250) {
@@ -550,10 +569,10 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         let (submit_time, readback_time) = renderer
             .render_into_profiled(&mut frame)
             .map_err(|e| format!("渲染失败: {e}"))?;
-        if config.hit == HitMode::Window {
+        if hit::mode() == HitMode::Window {
             super::raise_alpha_floor_for_window_mode(&mut frame);
         }
-        companion.tick(&mut frame);
+        companion.overlay(&mut frame);
         let start = Instant::now();
         hit::refresh_map(&frame);
         hit_map.push(start.elapsed());
