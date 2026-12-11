@@ -175,6 +175,23 @@ mod platform {
         with_state(|state| state.origin).unwrap_or_default()
     }
 
+    pub fn set_origin(origin: Point) {
+        with_state(|state| {
+            state.origin_start.x += origin.x - state.origin.x;
+            state.origin_start.y += origin.y - state.origin.y;
+            state.origin = origin;
+        });
+    }
+
+    pub fn is_dragging() -> bool {
+        with_state(|state| state.dragging).unwrap_or(false)
+    }
+
+    pub fn cancel_drag() {
+        with_state(|state| state.dragging = false);
+        unsafe { ReleaseCapture() };
+    }
+
     /// 窗口过程里的鼠标消息；`Some(_)` = 已处理，`None` = 交回 `DefWindowProcW`。
     pub fn handle(hwnd: Hwnd, message: u32, lparam: Lparam) -> Option<Lresult> {
         match message {
@@ -326,7 +343,9 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{handle, install, mode, origin, refresh_map, set_mode};
+pub use platform::{
+    cancel_drag, handle, install, is_dragging, mode, origin, refresh_map, set_mode, set_origin,
+};
 
 #[cfg(test)]
 mod tests {

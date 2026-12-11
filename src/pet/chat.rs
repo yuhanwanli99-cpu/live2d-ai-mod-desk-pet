@@ -142,11 +142,12 @@ fn submit() {
     };
     let text = text.to_owned();
     let (tx, rx) = mpsc::channel();
+    let generation = super::runtime::generation();
     if std::thread::Builder::new()
         .name("desk-pet-chat".into())
         .spawn(move || {
             // 只提交给宿主。用户消息和每个回复分句都由宿主事件回填历史。
-            let _ = tx.send(super::bridge::say(&text));
+            let _ = tx.send(super::runtime::accepts(generation) && super::bridge::say(&text));
         })
         .is_err()
     {

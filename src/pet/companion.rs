@@ -107,6 +107,9 @@ impl Companion {
 
 impl Drop for Companion {
     fn drop(&mut self) {
+        super::runtime::begin_close();
+        talk::shutdown();
+        super::hit::cancel_drag();
         // 宠物窗关了，那块小窗不能留在屏幕上（它的消息循环也一起没了）。
         super::chat::close();
         bridge::close_events();

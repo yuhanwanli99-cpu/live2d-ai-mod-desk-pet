@@ -22,7 +22,6 @@
 //! 真机证据：`D:\live2dai\plan\VERIFY-desk-pet-win.md`（H1 / H3 / H4）。
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use l2d::asset::ModelPackage;
@@ -35,42 +34,15 @@ use super::win32::*;
 use super::window_rect;
 use crate::config::{DeskPetConfig, HitMode};
 
-/// 动作和口型维持 60 Hz，桌面分层窗口默认每秒提交 30 帧。
-fn present_hz(value: Option<&str>) -> u32 {
-    if value == Some("60") { 60 } else { 30 }
-}
+pub(super) mod geometry;
+mod loop_driver;
+mod surface;
 
-fn wait_for_messages(timeout: Duration) -> Result<(), String> {
-    const QS_ALLINPUT: u32 = 0x04ff;
-    const MWMO_INPUTAVAILABLE: u32 = 0x0004;
-    let millis = timeout.as_micros().div_ceil(1000) as u32;
-    let result = unsafe {
-        MsgWaitForMultipleObjectsEx(
-            0,
-            std::ptr::null(),
-            millis,
-            QS_ALLINPUT,
-            MWMO_INPUTAVAILABLE,
-        )
-    };
-    if result == u32::MAX {
-        Err(last_os().to_string())
-    } else {
-        Ok(())
-    }
-}
-
-fn p95_ms(samples: &mut [Duration]) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let index = (samples.len() * 95).div_ceil(100) - 1;
-    samples.select_nth_unstable(index).1.as_secs_f64() * 1000.0
-}
-/// 一轮循环最多补几步：慢机不追帧，但待机速度仍接近真实时间。
-const MAX_STEPS_PER_FRAME: u32 = 3;
-/// 单轮最多吸收的挂起时间（避免长阻塞后一次补几十步）。
-const MAX_CATCH_UP: Duration = Duration::from_millis(100);
+use geometry::enable_dpi_awareness;
+use loop_driver::{
+    MAX_CATCH_UP, MAX_STEPS_PER_FRAME, p95_ms, present_hz, pump_messages, wait_for_messages,
+};
+use surface::{Dib, PetWindow};
 
 /// 扩展样式：分层 + 不进 Alt+Tab + 不抢焦点；置顶与整窗穿透按配置加。
 /// `hit = opaque` / `window` **不带** `WS_EX_TRANSPARENT`：那一位是 0.4.3 的整窗
@@ -86,37 +58,6 @@ fn ex_style_for(pet_config: &DeskPetConfig) -> u32 {
     style
 }
 
-/// 建窗前把 DPI 感知调到「物理像素」：进程级 Per-Monitor V2 → 线程级 →
-/// `SetProcessDPIAware`，都不成就保持系统虚拟化坐标。**不因此报错**。
-fn enable_dpi_awareness() -> String {
-    // SAFETY: 四个调用都只改本进程/本线程的 DPI 感知标志并读一个 DPI 数值，
-    // 不碰内存；返回值是 BOOL / HANDLE。
-    let process_ok =
-        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } != 0;
-    let thread_ok = if process_ok {
-        false
-    } else {
-        !unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
-            .is_null()
-    };
-    let system_ok = if process_ok || thread_ok {
-        false
-    } else {
-        (unsafe { SetProcessDPIAware() }) != 0
-    };
-    let dpi = unsafe { GetDpiForSystem() };
-    let percent = if dpi == 0 { 0 } else { dpi as u64 * 100 / 96 };
-    if process_ok {
-        format!("process=per-monitor-v2 dpi={dpi}({percent}%)")
-    } else if thread_ok {
-        format!("进程级设置失败，退线程级 per-monitor-v2 dpi={dpi}({percent}%)")
-    } else if system_ok {
-        format!("退 System DPI aware dpi={dpi}({percent}%)")
-    } else {
-        format!("设置失败，保持系统虚拟化坐标（可能被放大） dpi={dpi}({percent}%)")
-    }
-}
-
 /// 窗口过程：退出消息自己处理，其余先给 `hit.rs`（命中/拖动），再交
 /// `DefWindowProcW`。本窗没有标题栏/菜单/右键菜单。
 unsafe extern "system" fn wnd_proc(
@@ -127,16 +68,41 @@ unsafe extern "system" fn wnd_proc(
 ) -> Lresult {
     match message {
         WM_DESTROY => {
-            unsafe { PostQuitMessage(0) };
+            super::runtime::begin_close();
             0
         }
         WM_CLOSE => {
-            unsafe {
-                DestroyWindow(hwnd);
+            if wparam == 0 || wparam == super::runtime::generation() {
+                super::runtime::begin_close();
             }
             0
         }
-        WM_REVEAL_PET => {
+        WM_DPICHANGED if lparam != 0 => {
+            let suggested = unsafe { *(lparam as *const Rect) };
+            geometry::request(geometry::Request::Dpi {
+                dpi: (wparam & 0xffff) as u32,
+                suggested,
+            });
+            0
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            geometry::request(geometry::Request::Layout);
+            0
+        }
+        WM_MOUSEWHEEL if wparam & 8 != 0 => {
+            geometry::request(geometry::Request::Wheel {
+                steps: f64::from((wparam >> 16) as i16) / 120.,
+                pointer: Point {
+                    x: i32::from(lparam as i16),
+                    y: i32::from((lparam >> 16) as i16),
+                },
+            });
+            0
+        }
+        WM_REVEAL_PET
+            if (wparam == 0 || wparam == super::runtime::generation())
+                && !super::runtime::is_closing() =>
+        {
             if hit::mode() == HitMode::Through {
                 hit::set_mode(hwnd, HitMode::Opaque);
             }
@@ -150,238 +116,16 @@ unsafe extern "system" fn wnd_proc(
                     },
                 );
             }
-            1
+            let visible = unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
+            super::runtime::set_visible(visible);
+            isize::from(visible)
         }
+        WM_REVEAL_PET => 0,
         _ => {
             if let Some(result) = hit::handle(hwnd, message, lparam) {
                 return result;
             }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-        }
-    }
-}
-
-/// 一扇宠物窗持有的原生资源；`Drop` 按反序释放。
-struct PetWindow {
-    hwnd: Hwnd,
-    mem_dc: Hdc,
-    bitmap: Hbitmap,
-    old_bitmap: Handle,
-    /// DIB 像素首地址（顶朝下 32bpp BGRA），可用长度 `width*height*4`。
-    bits: *mut u8,
-    width: i32,
-    height: i32,
-}
-
-impl PetWindow {
-    /// 注册窗口类 → 建窗（`WS_POPUP|WS_VISIBLE` + 调用方给的 ex-style）→ 建 DIB。
-    fn create(width: i32, height: i32, origin: Point, ex_style: u32) -> Result<Self, String> {
-        let class_name = wide(CLASS_NAME);
-        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-        if instance.is_null() {
-            return Err(format!("GetModuleHandleW 失败: {}", last_os()));
-        }
-        let wnd_class = WndClassExW {
-            cb_size: std::mem::size_of::<WndClassExW>() as u32,
-            style: 0,
-            lpfn_wnd_proc: Some(wnd_proc),
-            cb_cls_extra: 0,
-            cb_wnd_extra: 0,
-            h_instance: instance,
-            h_icon: std::ptr::null_mut(),
-            h_cursor: std::ptr::null_mut(),
-            hbr_background: std::ptr::null_mut(),
-            lpsz_menu_name: std::ptr::null(),
-            lpsz_class_name: class_name.as_ptr(),
-            h_icon_sm: std::ptr::null_mut(),
-        };
-        // 进程内重复开窗（mode=pet 关掉再开）：类名已注册
-        // ERROR_CLASS_ALREADY_EXISTS=1410 不是错误，复用同一个窗口类。
-        let registered = unsafe { RegisterClassExW(&wnd_class) } != 0;
-        if !registered {
-            let err = last_os();
-            if err.raw_os_error() != Some(1410) {
-                return Err(format!("RegisterClassExW 失败: {err}"));
-            }
-        }
-        let hwnd = unsafe {
-            CreateWindowExW(
-                ex_style,
-                class_name.as_ptr(),
-                std::ptr::null(),
-                WS_POPUP | WS_VISIBLE,
-                origin.x,
-                origin.y,
-                width,
-                height,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                instance,
-                std::ptr::null_mut(),
-            )
-        };
-        if hwnd.is_null() {
-            return Err(format!("CreateWindowExW 失败: {}", last_os()));
-        }
-        // 屏幕 DC 只用来建内存 DC / DIB，建完立刻还回去（不长期持有）。
-        let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
-        if screen_dc.is_null() {
-            unsafe {
-                DestroyWindow(hwnd);
-            }
-            return Err(format!("GetDC(NULL) 失败: {}", last_os()));
-        }
-        let mem_dc = unsafe { CreateCompatibleDC(screen_dc) };
-        if mem_dc.is_null() {
-            unsafe {
-                ReleaseDC(std::ptr::null_mut(), screen_dc);
-                DestroyWindow(hwnd);
-            }
-            return Err(format!("CreateCompatibleDC 失败: {}", last_os()));
-        }
-        let info = BitmapInfo {
-            header: BitmapInfoHeader {
-                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                bi_width: width,
-                // **负高度 = 顶朝下**：第 0 行就是屏幕最上面一行，与 RgbaFrame 行序一致。
-                bi_height: -height,
-                bi_planes: 1,
-                bi_bit_count: 32,
-                bi_compression: BI_RGB,
-                bi_size_image: (width * height * 4) as u32,
-                bi_x_pels_per_meter: 0,
-                bi_y_pels_per_meter: 0,
-                bi_clr_used: 0,
-                bi_clr_important: 0,
-            },
-            colors: [0],
-        };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let bitmap = unsafe {
-            CreateDIBSection(
-                screen_dc,
-                &info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        unsafe { ReleaseDC(std::ptr::null_mut(), screen_dc) };
-        if bitmap.is_null() || bits.is_null() {
-            let err = last_os();
-            unsafe {
-                if !bitmap.is_null() {
-                    let _ = DeleteObject(bitmap);
-                }
-                let _ = DeleteDC(mem_dc);
-                let _ = DestroyWindow(hwnd);
-            }
-            return Err(format!("CreateDIBSection 失败: {err}"));
-        }
-        let old_bitmap = unsafe { SelectObject(mem_dc, bitmap) };
-        Ok(Self {
-            hwnd,
-            mem_dc,
-            bitmap,
-            old_bitmap,
-            bits: bits.cast::<u8>(),
-            width,
-            height,
-        })
-    }
-
-    /// 一帧：预乘写进 DIB，再 `UpdateLayeredWindow` 交给 DWM。
-    ///
-    /// `opacity` 只进 `SourceConstantAlpha`（整窗淡出）；命中测试读的是**原始**
-    /// alpha，所以淡出到 0.1 时依然能点中角色。
-    fn present(
-        &mut self,
-        frame: &RgbaFrame,
-        opacity: f32,
-        chroma: ChromaMode,
-    ) -> Result<(), String> {
-        if frame.width != self.width as u32 || frame.height != self.height as u32 {
-            return Err(format!(
-                "帧尺寸 {}x{} 与窗 {}x{} 不一致",
-                frame.width, frame.height, self.width, self.height
-            ));
-        }
-        let len = (self.width as usize) * (self.height as usize) * 4;
-        // SAFETY: bits 来自 CreateDIBSection，长度 = width*height*4（上面刚校验过帧
-        // 尺寸），且这块 DIB 只有本结构这一个写入者。
-        let pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, len) };
-        capture::fill_dib(frame, pixels, chroma);
-        let size = Size {
-            cx: self.width,
-            cy: self.height,
-        };
-        let src = Point { x: 0, y: 0 };
-        let blend = capture::blend_function(opacity, chroma);
-        // 窗位置以 `hit.rs` 的状态为准（拖动会改它）；只读一次，避免两次加锁。
-        let origin = hit::origin();
-        let screen_dc = unsafe { GetDC(std::ptr::null_mut()) };
-        if screen_dc.is_null() {
-            return Err(format!("GetDC(NULL) 失败: {}", last_os()));
-        }
-        // pptDst = 窗左上角在屏幕上的位置；psize = 源尺寸（与 DIB 同尺寸，不缩放）；
-        // pptSrc = 源位图左上角。ULW_ALPHA + AC_SRC_ALPHA ⇒ 按 DIB 的预乘 alpha 混合。
-        let ok = unsafe {
-            UpdateLayeredWindow(
-                self.hwnd,
-                screen_dc,
-                &origin,
-                &size,
-                self.mem_dc,
-                &src,
-                0,
-                &blend,
-                ULW_ALPHA,
-            )
-        };
-        let err = if ok == 0 { Some(last_os()) } else { None };
-        unsafe { ReleaseDC(std::ptr::null_mut(), screen_dc) };
-        match err {
-            Some(e) => Err(format!("UpdateLayeredWindow 失败: {e}")),
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for PetWindow {
-    fn drop(&mut self) {
-        // 反序释放：位图先还出 DC 再删；窗口最后销毁（幂等，已被外部关掉时返回 0）。
-        unsafe {
-            SelectObject(self.mem_dc, self.old_bitmap);
-            let _ = DeleteObject(self.bitmap);
-            let _ = DeleteDC(self.mem_dc);
-            let _ = DestroyWindow(self.hwnd);
-        }
-        super::runtime::clear_hwnd();
-    }
-}
-
-/// 非阻塞抽干消息队列；返回 `false` 表示收到 `WM_QUIT`（该退出了）。
-///
-/// `PeekMessageW` 的返回值是 BOOL：0 = 队列空，-1 = 出错（不是「有消息」）。
-fn pump_messages() -> Result<bool, String> {
-    loop {
-        let mut msg: Msg = unsafe { std::mem::zeroed() };
-        let has = unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) };
-        if has == 0 {
-            return Ok(true);
-        }
-        if has < 0 {
-            return Err(format!("PeekMessageW 失败: {}", last_os()));
-        }
-        if msg.message == WM_QUIT {
-            return Ok(false);
-        }
-        unsafe {
-            if !super::chat::translate(&mut msg) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
         }
     }
 }
@@ -393,32 +137,13 @@ fn pump_messages() -> Result<bool, String> {
 pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     // 0) DPI 感知：必须赶在建任何窗之前（坐标、`WM_NCHITTEST`、窗口尺寸全是物理像素）。
     let dpi_note = enable_dpi_awareness();
+    geometry::take();
     let chroma = ChromaMode::from_env(); // 仅开窗时读取；默认 transparent。
 
-    // 1) 屏幕几何 → 窗矩形（纯函数在父模块，Linux 单测钉住）。
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    if screen_w <= 0 || screen_h <= 0 {
-        return Err(format!(
-            "拿不到屏幕尺寸（{screen_w}x{screen_h}）：没有可用桌面"
-        ));
-    }
-    let (x, y, width, height) = window_rect(screen_w, screen_h, config.height_ratio);
-    tracing::info!(
-        target: "desk_pet",
-        screen_w,
-        screen_h,
-        x,
-        y,
-        width,
-        height,
-        height_ratio = config.height_ratio,
-        hit = config.hit.as_str(),
-        opacity = config.opacity,
-        always_on_top = config.always_on_top,
-        dpi = %dpi_note,
-        "宠物窗布局"
-    );
+    let (origin, width, height, mut logical_height, mut dpi) =
+        geometry::restore(super::state::placement().as_ref(), config.height_ratio)?;
+    let Point { x, y } = origin;
+    tracing::info!(target: "desk_pet", x, y, width, height, dpi = %dpi_note, "宠物窗布局");
 
     let startup = Instant::now();
     // 2) 离屏渲染器 + 皮套包（沿用「唯一模型根」：cwd / exe 旁的 assets/models/bai）。
@@ -477,11 +202,11 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     let mut companion = super::companion::Companion::new(window.hwnd); // 窗开好后才分配事件通道
     hit::refresh_map(&first);
     window.present(&first, super::live::opacity(), chroma)?;
-    unsafe {
-        ShowWindow(window.hwnd, SW_SHOWNOACTIVATE);
-    }
     // S6：窗真上屏后才置位（ready 上报依据；线程活着不等于窗开成功）。
-    super::runtime::mark_window_opened(x, y, width, height);
+    if !super::runtime::mark_window_opened(x, y, width, height) {
+        return Ok(());
+    }
+    unsafe { ShowWindow(window.hwnd, SW_SHOWNOACTIVATE) };
     tracing::info!(
         target: "desk_pet",
         ex_style,
@@ -503,11 +228,16 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     let mut frame_time = Vec::new();
     let mut frame = first;
     let mut was_visible = true;
+    let mut save_after = None;
+    let mut saved_origin = (x, y);
     loop {
-        if !pump_messages()? {
+        if super::runtime::is_closing() || !pump_messages()? || super::runtime::is_closing() {
             break;
         }
         let visible = unsafe { IsWindowVisible(window.hwnd) != 0 && IsIconic(window.hwnd) == 0 };
+        if visible != was_visible {
+            super::runtime::set_visible(visible);
+        }
         let now = Instant::now();
         companion.tick(now);
         let elapsed = now.duration_since(sample_started);
@@ -553,7 +283,44 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         }
 
         next_frame = (next_frame + interval).max(now);
-        super::skin::apply_pending(&mut renderer);
+        for request in geometry::take() {
+            let (old_w, old_h) = (window.dib().width, window.dib().height);
+            let Some((origin, new_w, new_h, logical, new_dpi, save)) =
+                geometry::target(request, hit::origin(), old_w, old_h, logical_height, dpi)
+            else {
+                continue;
+            };
+            if let Err(error) = resize(&mut window, &mut renderer, origin, new_w, new_h, chroma) {
+                tracing::warn!(target: "desk_pet", "保留当前尺寸，缩放未生效：{error}");
+                continue;
+            }
+            logical_height = logical;
+            dpi = new_dpi;
+            if save {
+                save_after = Some(now + Duration::from_millis(400));
+            }
+        }
+        let origin = hit::origin();
+        if !hit::is_dragging() && saved_origin != (origin.x, origin.y) {
+            saved_origin = (origin.x, origin.y);
+            save_after = Some(now + Duration::from_millis(400));
+        }
+        if save_after.is_some_and(|deadline| now >= deadline) && !hit::is_dragging() {
+            save_after = None;
+            let (width, height) = (window.dib().width, window.dib().height);
+            if let Some(placement) = geometry::snapshot(origin, width, height, logical_height) {
+                super::state::set_placement(placement);
+            }
+        }
+
+        super::skin::apply_pending(&mut renderer, |candidate| {
+            if hit::mode() == HitMode::Window {
+                super::raise_alpha_floor_for_window_mode(candidate);
+            }
+            window.present(candidate, super::live::opacity(), chroma)?;
+            hit::refresh_map(candidate);
+            Ok(())
+        });
         accumulated += (now - last_frame).min(MAX_CATCH_UP);
         last_frame = now;
         let mut steps = 0;
@@ -569,13 +336,13 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         let (submit_time, readback_time) = renderer
             .render_into_profiled(&mut frame)
             .map_err(|e| format!("渲染失败: {e}"))?;
+        let start = Instant::now();
+        hit::refresh_map(&frame);
+        hit_map.push(start.elapsed());
         if hit::mode() == HitMode::Window {
             super::raise_alpha_floor_for_window_mode(&mut frame);
         }
         companion.overlay(&mut frame);
-        let start = Instant::now();
-        hit::refresh_map(&frame);
-        hit_map.push(start.elapsed());
         let start = Instant::now();
         window.present(&frame, super::live::opacity(), chroma)?;
         present.push(start.elapsed());
@@ -585,19 +352,47 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frame_rate_limit_and_percentile() {
-        assert_eq!(present_hz(None), 30);
-        assert_eq!(present_hz(Some("60")), 60);
-        assert_eq!(present_hz(Some("120")), 30);
-        assert_eq!(p95_ms(&mut []), 0.0);
-        let mut samples =
-            std::array::from_fn::<_, 100, _>(|i| Duration::from_millis(100 - i as u64));
-        assert_eq!(p95_ms(&mut samples), 95.0);
+fn resize(
+    window: &mut PetWindow,
+    renderer: &mut OffscreenRenderer,
+    origin: Point,
+    width: i32,
+    height: i32,
+    chroma: ChromaMode,
+) -> Result<(), String> {
+    let (old_width, old_height) = renderer.size();
+    if (old_width, old_height) == (width as u32, height as u32) {
+        hit::set_origin(origin);
+        super::runtime::update_rect(origin.x, origin.y, width, height);
+        return Ok(());
+    }
+    let mut dib = Dib::new(width, height)?;
+    renderer
+        .resize(width as u32, height as u32)
+        .map_err(|err| err.to_string())?;
+    let first = renderer
+        .render_frame()
+        .map_err(|err| err.to_string())
+        .and_then(|mut first| {
+            if hit::mode() == HitMode::Window {
+                super::raise_alpha_floor_for_window_mode(&mut first);
+            }
+            dib.present(window.hwnd, origin, &first, super::live::opacity(), chroma)?;
+            Ok(first)
+        });
+    match first {
+        Ok(first) => {
+            window.replace_dib(dib);
+            hit::set_origin(origin);
+            hit::refresh_map(&first);
+            super::runtime::update_rect(origin.x, origin.y, width, height);
+            Ok(())
+        }
+        Err(error) => {
+            renderer
+                .resize(old_width, old_height)
+                .map_err(|err| err.to_string())?;
+            Err(error)
+        }
     }
 }

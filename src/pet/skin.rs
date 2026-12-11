@@ -21,17 +21,43 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use l2d::asset::ModelPackage;
+use l2d::model::LoadedModel;
+use l2d::renderer::{OffscreenRenderer, RgbaFrame};
 use live2d_ai_mod_system::ModelCatalog;
 
-static PENDING: Mutex<Option<String>> = Mutex::new(None);
-/// 帧循环是否已经按当前皮肤装载过一次（首帧给个信息日志，不重复刷）。
-static LOADED_ONCE: AtomicBool = AtomicBool::new(false);
+use super::window_state::Generation;
 
-fn with_pending<R>(f: impl FnOnce(&mut Option<String>) -> R) -> R {
-    match PENDING.lock() {
-        Ok(mut guard) => f(&mut guard),
-        Err(poisoned) => f(&mut poisoned.into_inner()),
-    }
+static LOADED_ONCE: AtomicBool = AtomicBool::new(false);
+static SWITCH: Mutex<Switch> = Mutex::new(Switch {
+    serial: 0,
+    waiting: None,
+    result: None,
+    save: None,
+    placement: None,
+    working: false,
+    issue: None,
+});
+
+struct Request {
+    generation: Generation,
+    serial: u64,
+    rel: String,
+    path: Result<PathBuf, String>,
+}
+
+struct Switch {
+    serial: u64,
+    waiting: Option<Request>,
+    result: Option<(Request, Result<LoadedModel, String>)>,
+    save: Option<(u64, String)>,
+    placement: Option<serde_json::Value>,
+    working: bool,
+    issue: Option<String>,
+}
+
+fn with_switch<T>(f: impl FnOnce(&mut Switch) -> T) -> T {
+    f(&mut SWITCH.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// 宿主模型目录快照；能力不可用 → `None`（调用方必须如实降级）。
@@ -44,22 +70,131 @@ pub fn current() -> Option<String> {
     super::state::skin()
 }
 
-/// 菜单选中一项：只写内存 + 交给宿主 writer 落盘，不碰别的键。
-/// 保存被拒必须如实上报（同 `menu::remember`）。
+/// 先准备最新请求；窗口线程呈现首帧之前，现有选择与配置保持原样。
 pub fn select(rel: &str) {
-    super::state::set_skin(rel);
-    with_pending(|slot| *slot = Some(rel.to_string()));
-    if !super::manifest::save_skin(rel) {
-        tracing::warn!(
-            target: "desk_pet",
-            "换肤保存被拒（own-config 能力不可用 / 队列满 / 已关闭），本次皮肤未落盘"
-        );
+    let generation = super::runtime::generation();
+    let path = catalog()
+        .filter(|c| c.builtin_rel_path == rel || c.entries.iter().any(|e| e.rel_path == rel))
+        .map(|c| c.root.join(rel))
+        .ok_or_else(|| "模型不在宿主目录列表中".to_string());
+    with_switch(|state| {
+        state.serial += 1;
+        state.issue = None;
+        state.result = None;
+        state.waiting = Some(Request {
+            generation,
+            serial: state.serial,
+            rel: rel.to_owned(),
+            path,
+        });
+        start_worker(state);
+    });
+}
+
+fn start_worker(state: &mut Switch) {
+    if state.working {
+        return;
+    }
+    state.working = true;
+    if let Err(err) = std::thread::Builder::new()
+        .name("desk-pet-skin".into())
+        .spawn(worker)
+    {
+        state.working = false;
+        state.waiting = None;
+        state.save = None;
+        state.issue = Some(format!("换肤后台线程启动失败：{err}"));
     }
 }
 
-/// 帧循环取一次待换皮肤（取走即清）。
-pub fn take() -> Option<String> {
-    with_pending(Option::take)
+enum Job {
+    Save(u64, String),
+    Load(Request),
+    Placement(serde_json::Value),
+}
+
+fn worker() {
+    while let Some(job) = with_switch(|state| {
+        if let Some((id, rel)) = state.save.take() {
+            return Some(Job::Save(id, rel));
+        }
+        if let Some(request) = state.waiting.take() {
+            return Some(Job::Load(request));
+        }
+        if let Some(patch) = state.placement.take() {
+            return Some(Job::Placement(patch));
+        }
+        state.working = false;
+        None
+    }) {
+        match job {
+            Job::Save(serial, rel) => {
+                if !super::manifest::save_skin(&rel) {
+                    let message = "本次已换肤，保存失败，重启后仍用上次保存的模型";
+                    tracing::warn!(target: "desk_pet", skin = %rel, "{message}");
+                    with_switch(|state| {
+                        if state.serial == serial {
+                            state.issue = Some(message.to_owned());
+                        }
+                    });
+                }
+            }
+            Job::Placement(patch) => {
+                if !super::manifest::submit(patch) {
+                    tracing::warn!(target: "desk_pet", "角色窗口位置未保存");
+                }
+            }
+            Job::Load(request) => {
+                let result = request
+                    .path
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|path| prepare(path));
+                with_switch(|state| {
+                    if state.serial == request.serial && super::runtime::accepts(request.generation)
+                    {
+                        state.result = Some((request, result));
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn save_placement(placement: super::window::geometry::Placement) {
+    with_switch(|state| {
+        state.placement = Some(serde_json::json!({ "placement": placement }));
+        start_worker(state);
+    });
+}
+
+pub(super) fn issue() -> Option<String> {
+    with_switch(|state| state.issue.clone())
+}
+
+fn prepare(path: &std::path::Path) -> Result<LoadedModel, String> {
+    let package = ModelPackage::load(path)
+        .map_err(|err| format!("加载皮套包失败（{}）：{err}", path.display()))?;
+    // 按纹理尺寸估算换肤期间额外的解码与上传空间。旧模型会一直留到首帧通过。
+    let estimated = package.texture_bytes().iter().try_fold(
+        package.moc3_bytes().len() as u64,
+        |total, texture| {
+            let header = texture.get(0..24)?;
+            if !header.starts_with(b"\x89PNG\r\n\x1a\n") || &header[12..16] != b"IHDR" {
+                return None;
+            }
+            let width = u64::from(u32::from_be_bytes(header[16..20].try_into().ok()?));
+            let height = u64::from(u32::from_be_bytes(header[20..24].try_into().ok()?));
+            total
+                .checked_add(width.checked_mul(height)?.checked_mul(8)?)?
+                .checked_add(texture.len() as u64)
+        },
+    );
+    if !estimated.is_some_and(|bytes| bytes <= 512 * 1024 * 1024) {
+        return Err("贴图格式不可识别或换肤暂存空间超过 512 MiB".to_owned());
+    }
+    LoadedModel::resolve(package).map_err(|err| format!("解析皮套失败：{err}"))
 }
 
 /// 这次开窗要加载的 `model3.json` 绝对路径（含出厂兜底）。
@@ -135,37 +270,44 @@ pub fn active_index(list: &[(String, String)]) -> usize {
         .unwrap_or(0)
 }
 
-/// 帧循环每帧调，真正换掉离屏渲染器里的那一套皮套。
-/// 失败只记日志（旧模型继续跑），**不向调用方返回 Err**。
-///
-/// **跨平台**（S-Linux）：只操作 `l2d` 的 renderer 与 `ModModelCatalog`，
-/// 没有 Win32 依赖。原先的门禁去掉后两平台共用同一份换肤实现。
-pub fn apply_pending(renderer: &mut l2d::renderer::OffscreenRenderer) {
-    let Some(rel) = take() else {
+/// 尝试提交候选模型的首帧。失败时原渲染核心始终可继续使用。
+pub fn apply_pending(
+    renderer: &mut OffscreenRenderer,
+    present: impl FnOnce(&mut RgbaFrame) -> Result<(), String>,
+) {
+    let Some((request, result)) = with_switch(|state| state.result.take()) else {
         return;
     };
-    let Some(root) = catalog().map(|c| c.root) else {
-        tracing::error!(target: "desk_pet", skin = %rel, "模型目录能力不可用，换肤跳过");
+    if !super::runtime::accepts(request.generation) {
         return;
-    };
-    let path = root.join(&rel);
-    let result = (|| -> Result<(), String> {
-        let package = l2d::asset::ModelPackage::load(&path)
-            .map_err(|e| format!("加载皮套包失败（{}）: {e}", path.display()))?;
-        let loaded =
-            l2d::model::LoadedModel::resolve(package).map_err(|e| format!("解析皮套失败: {e}"))?;
-        // load_fresh：先在旁支建好整套栈，成功才原子替换，避免上游原地换
-        // 失败留下的半状态（0.3.5 热换 panic 的修法 B）。
-        let fresh = renderer
+    }
+    let first = result.and_then(|loaded| {
+        let mut fresh = renderer
             .core()
             .load_fresh(&loaded)
-            .map_err(|e| format!("装载皮套失败: {e}"))?;
-        *renderer.core() = fresh;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => tracing::info!(target: "desk_pet", skin = %rel, "皮肤已切换"),
-        Err(e) => tracing::error!(target: "desk_pet", skin = %rel, "换肤失败，保留旧皮套：{e}"),
+            .map_err(|err| format!("装载皮套失败：{err}"))?;
+        std::mem::swap(renderer.core(), &mut fresh);
+        let result = super::bridge::update_renderer(renderer)
+            .and_then(|()| renderer.render_frame())
+            .map_err(|err| format!("换肤首帧失败：{err}"))
+            .and_then(|mut frame| present(&mut frame));
+        if result.is_err() {
+            std::mem::swap(renderer.core(), &mut fresh);
+        }
+        result
+    });
+    match first {
+        Ok(()) => {
+            super::state::set_skin(&request.rel);
+            with_switch(|state| {
+                state.save = Some((request.serial, request.rel));
+                start_worker(state);
+            });
+        }
+        Err(err) => {
+            tracing::warn!(target: "desk_pet", skin = %request.rel, "换肤失败，保留旧皮套：{err}");
+            with_switch(|state| state.issue = Some(err));
+        }
     }
 }
 

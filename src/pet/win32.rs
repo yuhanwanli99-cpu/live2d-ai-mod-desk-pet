@@ -98,6 +98,9 @@ pub(crate) const MF_DISABLED: u32 = 0x0000_0002;
 pub(crate) const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 pub(crate) const WM_SIZE: u32 = 0x0005;
 pub(crate) const WM_SETFONT: u32 = 0x0030;
+pub(crate) const WM_DISPLAYCHANGE: u32 = 0x007e;
+pub(crate) const WM_SETTINGCHANGE: u32 = 0x001a;
+pub(crate) const WM_MOUSEWHEEL: u32 = 0x020a;
 pub(crate) const WM_DPICHANGED: u32 = 0x02E0;
 pub(crate) const WS_CHILD: u32 = 0x4000_0000;
 pub(crate) const WS_TABSTOP: u32 = 0x0001_0000;
@@ -338,6 +341,13 @@ unsafe extern "system" {
     // 简易会话框：工作区定位 + 只读多行 EDIT（不加载 Flutter / WebView）。
     pub(super) fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
     pub(super) fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
+    pub(super) fn MonitorFromRect(rect: *const Rect, flags: u32) -> Handle;
+    pub(super) fn EnumDisplayMonitors(
+        dc: Hdc,
+        clip: *const Rect,
+        callback: unsafe extern "system" fn(Handle, Hdc, *const Rect, Lparam) -> Bool,
+        data: Lparam,
+    ) -> Bool;
     pub(super) fn MonitorFromWindow(hwnd: Hwnd, flags: u32) -> Handle;
     pub(super) fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> Bool;
     pub(super) fn SystemParametersInfoW(
@@ -420,4 +430,9 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub(super) fn GetModuleHandleW(name: *const u16) -> Hinstance;
+}
+
+#[link(name = "shcore")]
+unsafe extern "system" {
+    pub(super) fn GetDpiForMonitor(monitor: Handle, kind: u32, x: *mut u32, y: *mut u32) -> i32;
 }

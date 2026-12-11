@@ -256,7 +256,7 @@ pub struct Notice {
 mod platform;
 
 #[cfg(windows)]
-pub use platform::{on_down, on_move, on_up, poll};
+pub use platform::{on_down, on_move, on_up, poll, shutdown};
 
 #[cfg(test)]
 #[path = "talk_tests.rs"]

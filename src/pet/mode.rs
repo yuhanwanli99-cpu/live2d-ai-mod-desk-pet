@@ -1,11 +1,4 @@
-//! 「先进网页，再切桌宠」的模式切换唯一落点。
-//!
-//! `POST /api/v1/desk-pet/mode` 的 handler 与桌宠窗右键菜单**都调这里**，
-//! 保证两条入口做同一件事：`pet` 开窗、`web` 关窗并用系统浏览器打开 `/app/`。
-//!
-//! 刻意不做：不写 `mods.json`、不 enable 工厂、不调用
-//! `POST /api/v1/mods/discovered`（那是启动器「进入」的职责）、不重探测
-//! LLM/TTS、不杀任何 Mod 进程、不重启服务、不打开 `GET /`。
+//! 桌宠唤醒与切换到主窗口。启动器负责验证两个窗口的渲染交接。
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -95,31 +88,21 @@ pub fn apply(mode: Mode) -> Outcome {
                     reason: Some(e),
                 },
             },
-            Mode::Web => {
-                let closed = super::runtime::close_pet();
-                let port = super::runtime::http_port();
-                tracing::info!(
-                    target: "desk_pet",
-                    closed,
-                    port,
-                    "回到网页：关闭宠物窗并打开 /app/"
-                );
-                // 窗本来就不在也照样打开页面（不重跑「进入」、不打开 GET /）。
-                // S4：走宿主能力 `ModAppLauncher`——URL 与端口由宿主裁决，
-                // 本 crate 不自己拼 `http://127.0.0.1:port/app/`。
-                match super::caps::get().launcher.open() {
-                    Some(url) => tracing::info!(target: "desk_pet", %url, "已请宿主打开 /app/"),
-                    None => tracing::warn!(
-                        target: "desk_pet",
-                        "宿主未注入 ModAppLauncher：无法自动打开 /app/（窗已关闭）"
-                    ),
+            Mode::Web => match super::caps::get().launcher.open() {
+                Some(url) => {
+                    tracing::info!(target: "desk_pet", %url, "已将窗口交接请求交给启动器");
+                    Outcome {
+                        ok: true,
+                        mode,
+                        reason: None,
+                    }
                 }
-                Outcome {
-                    ok: true,
+                None => Outcome {
+                    ok: false,
                     mode,
-                    reason: None,
-                }
-            }
+                    reason: Some("启动器无法打开主窗口，桌宠仍在运行".to_owned()),
+                },
+            },
         }
     }
     #[cfg(any(not(windows), test))]

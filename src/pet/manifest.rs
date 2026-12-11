@@ -60,7 +60,7 @@ pub fn save_skin(skin_rel: &str) -> bool {
 /// 提交一笔 config patch 给宿主单写者。
 ///
 /// 能力不可用是**如实失败**，不是「静默成功」——见模块头注。
-fn submit(patch: Value) -> bool {
+pub(super) fn submit(patch: Value) -> bool {
     let own_config = super::caps::get().own_config;
     if !own_config.enabled() {
         tracing::warn!(

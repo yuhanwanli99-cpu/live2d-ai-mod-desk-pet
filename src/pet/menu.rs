@@ -52,6 +52,9 @@ unsafe fn append_group(menu: Hmenu, group: &Group, labels: &mut Vec<Vec<u16>>) {
             flags |= MF_CHECKED;
         }
         let id = group.command.unwrap_or(0);
+        if id == 0 {
+            flags |= MF_GRAYED;
+        }
         unsafe { AppendMenuW(menu, flags, id, head.as_ptr()) };
         labels.push(head);
         return;
@@ -130,7 +133,9 @@ fn dispatch(hwnd: Hwnd, command: Command, skins: &[(String, String)]) {
             let _ = std::thread::Builder::new()
                 .name("desk-pet-main-window".into())
                 .spawn(|| {
-                    apply(Mode::Web);
+                    if let Some(reason) = apply(Mode::Web).reason {
+                        tracing::warn!(target: "desk_pet", "{reason}");
+                    }
                 });
         }
         Effect::HidePet => unsafe {
@@ -161,6 +166,14 @@ pub fn show(hwnd: Hwnd, cx: i32, cy: i32, on_pet: bool) -> Lresult {
     let skins = skin::installed();
     let names: Vec<String> = skins.iter().map(|(name, _)| name.clone()).collect();
     let mut groups = menu_state::build(&state, topmost, &names, skin::active_index(&skins));
+    if let Some(issue) = skin::issue() {
+        groups.push(Group {
+            label: issue,
+            command: Some(0),
+            checked: false,
+            children: Vec::new(),
+        });
+    }
     let active = super::hit::mode();
     for entry in groups.iter_mut().flat_map(|group| &mut group.children) {
         if let Some(Command::Hit(mode)) = Command::from_id(entry.id) {

@@ -1344,6 +1344,7 @@ dependencies = [
  "l2d",
  "live2d-ai-mod-protocol",
  "live2d-ai-mod-system",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",

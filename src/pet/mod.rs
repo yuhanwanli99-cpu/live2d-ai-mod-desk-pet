@@ -75,6 +75,7 @@ pub(crate) mod window_linux;
 /// Linux 窗线程主体（仅 Linux）。与 `window::run_once` 平行。
 #[cfg(target_os = "linux")]
 pub(crate) mod window_linux_run;
+mod window_state;
 /// X11 裸绑定（仅 Linux）。与 `win32` 平行，不抽象共享。
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;

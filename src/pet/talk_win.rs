@@ -47,7 +47,7 @@ impl Gate {
 }
 
 static GATE: Mutex<Gate> = Mutex::new(Gate::new());
-static NOTICES: Mutex<Vec<Notice>> = Mutex::new(Vec::new());
+static NOTICES: Mutex<Vec<(usize, Notice)>> = Mutex::new(Vec::new());
 
 fn with_gate<R>(f: impl FnOnce(&mut Gate) -> R) -> R {
     match GATE.lock() {
@@ -57,16 +57,31 @@ fn with_gate<R>(f: impl FnOnce(&mut Gate) -> R) -> R {
 }
 
 fn push_notice(text: &'static str, ttl: Duration) {
+    push_notice_for(super::super::runtime::generation(), text, ttl);
+}
+
+fn push_notice_for(generation: usize, text: &'static str, ttl: Duration) {
     if let Ok(mut q) = NOTICES.lock() {
-        q.push(Notice { text, ttl });
+        if q.len() == 32 {
+            q.remove(0);
+        }
+        q.push((generation, Notice { text, ttl }));
     }
 }
 
 fn drain_notices() -> Vec<Notice> {
-    match NOTICES.lock() {
-        Ok(mut q) => std::mem::take(&mut *q),
-        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
-    }
+    let generation = super::super::runtime::generation();
+    let mut queue = NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *queue)
+        .into_iter()
+        .filter_map(|(tag, notice)| (tag == generation).then_some(notice))
+        .collect()
+}
+
+pub fn shutdown() {
+    let old = with_gate(|gate| std::mem::replace(gate, Gate::new()));
+    drop(old);
+    drain_notices();
 }
 
 /// 选择输入配置：优先 16 kHz（ASR 原生格式），否则用设备默认/可用的
@@ -313,6 +328,7 @@ fn finish(mut recorder: Recorder) {
     if bridge::is_playing() {
         return;
     }
+    let generation = super::super::runtime::generation();
     std::thread::Builder::new()
             .name("desk-pet-asr".to_string())
             .spawn(move || {
@@ -321,11 +337,15 @@ fn finish(mut recorder: Recorder) {
                     audio: wav,
                     audio_kind: SpeechAudio::Wav,
                 };
-                match super::super::caps::get().speech.recognize(request) {
+                let result = super::super::caps::get().speech.recognize(request);
+                if !super::super::runtime::accepts(generation) {
+                    return;
+                }
+                match result {
                     Ok(text) => {
                         let text = text.trim();
                         if text.is_empty() {
-                            push_notice(EMPTY_NOTICE, Duration::from_secs(2));
+                            push_notice_for(generation, EMPTY_NOTICE, Duration::from_secs(2));
                             return;
                         }
                         if !bridge::say(text) {
@@ -348,7 +368,7 @@ fn finish(mut recorder: Recorder) {
                         } else {
                             EMPTY_NOTICE
                         };
-                        push_notice(notice, Duration::from_secs(2));
+                        push_notice_for(generation, notice, Duration::from_secs(2));
                     }
                 }
             })

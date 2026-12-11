@@ -29,6 +29,7 @@ live2d-ai-mod-system = { path = "vendor/live2d-ai-mod-system" }
 # 与宿主的实现 crate 分开演进；协议形状冻结在 8dee44b6（feat(protocol)）。
 # 纪律：**不得**改协议 crate 的字段 / 类型 / 错误码（见 DESIGN-protocol-2-v1.md 头注）。
 live2d-ai-mod-protocol = { path = "vendor/live2d-ai-mod-protocol" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 事件流 WS 客户端（S6）。选 0.24 与宿主依赖图里的版本一致（宿主 Cargo.lock
 # 已有 tungstenite 0.24.0）；只走明文 ws://127.0.0.1，**不启用任何 TLS feature**

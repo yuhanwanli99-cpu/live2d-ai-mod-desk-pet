@@ -132,7 +132,9 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     }
     window.present(&first, super::live::opacity())?;
     // S6：与 Windows 同一语义——窗真上屏了才置位（进程包 ready 上报依据）。
-    super::runtime::mark_window_opened(_x, _y, width, height);
+    if !super::runtime::mark_window_opened(_x, _y, width, height) {
+        return Ok(());
+    }
     tracing::info!(
         target: "desk_pet",
         wslg,
@@ -147,10 +149,15 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     let mut frames: u64 = 0;
     let mut render_time = Duration::ZERO;
     loop {
-        if !window.pump()? {
+        if super::runtime::is_closing() || !window.pump()? {
             break; // DestroyNotify：窗已销毁
         }
-        super::skin::apply_pending(&mut renderer);
+        super::skin::apply_pending(&mut renderer, |candidate| {
+            if config.hit == HitMode::Window {
+                super::raise_alpha_floor_for_window_mode(candidate);
+            }
+            window.present(candidate, super::live::opacity())
+        });
         let now = Instant::now();
         accumulated += (now - last).min(MAX_CATCH_UP);
         last = now;

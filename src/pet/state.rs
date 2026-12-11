@@ -27,6 +27,8 @@ struct Slot {
     config: DeskPetConfig,
     /// `mods.desk-pet.config.skin`；`None` = 出厂 `bai`。
     skin: Option<String>,
+    #[cfg(windows)]
+    placement: Option<super::window::geometry::Placement>,
 }
 
 static STATE: OnceLock<Mutex<Slot>> = OnceLock::new();
@@ -36,6 +38,8 @@ fn slot() -> &'static Mutex<Slot> {
         Mutex::new(Slot {
             config: DeskPetConfig::default(),
             skin: None,
+            #[cfg(windows)]
+            placement: None,
         })
     })
 }
@@ -54,6 +58,12 @@ pub fn install(config: DeskPetConfig, raw_config: &Value) {
     with_slot(|s| {
         s.config = config;
         s.skin = skin;
+        #[cfg(windows)]
+        {
+            s.placement = raw_config
+                .get("placement")
+                .and_then(|value| serde_json::from_value(value.clone()).ok());
+        }
     });
 }
 
@@ -75,6 +85,17 @@ pub fn skin() -> Option<String> {
 /// 记住新皮肤（换肤成功后调；写盘由调用方走 `manifest::save_skin`）。
 pub fn set_skin(rel: &str) {
     with_slot(|s| s.skin = Some(rel.to_string()));
+}
+
+#[cfg(windows)]
+pub(super) fn placement() -> Option<super::window::geometry::Placement> {
+    with_slot(|slot| slot.placement.clone())
+}
+
+#[cfg(windows)]
+pub(super) fn set_placement(placement: super::window::geometry::Placement) {
+    with_slot(|slot| slot.placement = Some(placement.clone()));
+    super::skin::save_placement(placement);
 }
 
 #[cfg(test)]
