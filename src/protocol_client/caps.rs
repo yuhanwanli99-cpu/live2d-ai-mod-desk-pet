@@ -14,6 +14,20 @@ use live2d_ai_mod_system::{OwnConfigStatus, SpeechAudio, SpeechError, SpeechRequ
 use super::{CONFIG_TIMEOUT, CallError, ProtocolClient, REPORT_TIMEOUT};
 
 impl ProtocolClient {
+    pub(crate) fn shared_draft(&self, change: Option<(u64, String)>) -> Option<(u64, String)> {
+        let params = change.map_or_else(
+            || serde_json::json!({}),
+            |(revision, text)| serde_json::json!({ "revision":revision, "text":text }),
+        );
+        let value = self
+            .call(protocol::method::SESSION_DRAFT, params, CONFIG_TIMEOUT)
+            .ok()?;
+        Some((
+            value.get("revision")?.as_u64()?,
+            value.get("text")?.as_str()?.to_owned(),
+        ))
+    }
+
     /// 整段音频 → 宿主 `speech.recognize`（WAV / Ogg Opus base64）。
     ///
     /// 阻塞（上游 60s 级）：调用方必须在自己的 ASR 线程里调——`talk_win` 就是

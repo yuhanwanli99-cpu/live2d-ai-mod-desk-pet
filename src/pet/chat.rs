@@ -9,11 +9,16 @@ use super::chat_layout::{self, Rect as LayoutRect};
 use super::menu_state;
 use super::win32::*;
 
+mod disk;
+mod draft;
 mod input;
 mod transcript;
 mod window;
 
-pub use transcript::push;
+pub(super) use disk::init as init_disk;
+pub(crate) use draft::install as install_shared_draft;
+pub(super) use draft::{flush as flush_draft, retain_current as retain_draft};
+pub use transcript::{clear, progress, push};
 pub(super) use window::screen_rect;
 pub use window::{close, poll, set_pet_hwnd, translate};
 

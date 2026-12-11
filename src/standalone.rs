@@ -312,6 +312,8 @@ fn install_capabilities(client: &ProtocolClient, welcome: &protocol::Welcome) ->
         installed.push(protocol::capability::APP_LAUNCHER.to_string());
     }
     pet::install_caps(caps);
+    #[cfg(windows)]
+    pet::install_shared_draft(client.clone());
 
     // readiness：hello 成功已经证明宿主 HTTP 在本端口就绪（DESIGN §4）。
     // 窗线程在 `spawn_pet_thread` 里等这个信号；现在直接发布，不等。

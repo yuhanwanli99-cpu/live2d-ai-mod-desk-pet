@@ -310,6 +310,15 @@ impl SharedState {
             protocol::event_kind::SENTENCE => Some(FrontendEventKind::Sentence {
                 text: event.text.clone().unwrap_or_default(),
             }),
+            protocol::event_kind::REPLY_PROGRESS => event.reply.as_ref().and_then(|progress| {
+                (event.turn == Some(progress.message_id)).then(|| {
+                    FrontendEventKind::ReplyProgress {
+                        text: event.text.clone().unwrap_or_default(),
+                        revision: progress.revision,
+                        ended: progress.ended,
+                    }
+                })
+            }),
             protocol::event_kind::VOICE_STARTED => {
                 self.voice_active.store(true, Ordering::Relaxed);
                 Some(FrontendEventKind::VoiceStarted)

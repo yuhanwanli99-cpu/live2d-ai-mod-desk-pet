@@ -35,6 +35,14 @@ use serde_json::Value;
 pub const PROTOCOL_V1: &str = "1";
 /// 能力协议版本（S6）。
 pub const PROTOCOL_V2: &str = "2";
+/// stdout 中区别命令响应与普通日志的前缀。
+pub const STDIO_REPLY_PREFIX: &str = "L2D_REPLY ";
+pub const STDIO_CONTROL_READY: &str = "L2D_CONTROL";
+
+/// 进程包的会话提示词有独立的来源槽，和旧工厂保留的槽隔离。
+pub fn process_prompt_owner(id: &str) -> String {
+    format!("process:{id}")
+}
 /// 宿主支持的协议范围（清单 protocol 必须逐字命中其中之一）。
 pub const SUPPORTED_PROTOCOLS: &[&str] = &[PROTOCOL_V1, PROTOCOL_V2];
 
@@ -93,7 +101,12 @@ pub mod method {
     pub const CONFIG_GET: &str = "config.get";
     pub const CONFIG_PATCH: &str = "config.patch";
     pub const APP_OPEN_SESSION: &str = "app.open_session";
+    pub const SESSION_DRAFT: &str = "session.draft";
     pub const SESSION_SAY: &str = "session.say";
+    pub const SESSION_PROMPT: &str = "session.prompt";
+    /// `text.generate` 使用宿主当前的语言模型。参数为 `text`，可选
+    /// `system` 和 `timeout_ms`，结果为 `{"text": "..."}`。
+    pub const TEXT_GENERATE: &str = "text.generate";
     pub const EVENT_SNAPSHOT: &str = "event.snapshot";
 }
 
@@ -272,12 +285,23 @@ pub struct FrontendEventInfo {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<ReplyProgressInfo>,
+}
+
+/// 同一轮次使用同一个消息编号。正文是截至该版本的完整前缀，可覆盖更新。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyProgressInfo {
+    pub message_id: u64,
+    pub revision: u64,
+    pub ended: bool,
 }
 
 /// 事件种类字符串（与宿主 FrontendEventKind::as_str 对齐）。
 pub mod event_kind {
     pub const USER_LINE: &str = "user_line";
     pub const SENTENCE: &str = "sentence";
+    pub const REPLY_PROGRESS: &str = "reply_progress";
     pub const VOICE_STARTED: &str = "voice_started";
     pub const VOICE_ENDED: &str = "voice_ended";
     pub const NEW_EPOCH: &str = "new_epoch";
@@ -526,4 +550,16 @@ mod tests {
             assert!(base64_decode(bad).is_err(), "{bad:?}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn protocol_two_allows_optional_reply_fields() {
+    let legacy = serde_json::json!({"seq":1,"epoch":1,"kind":"sentence","text":"旧宿主"});
+    let old: FrontendEventInfo = serde_json::from_value(legacy).unwrap();
+    assert!(old.reply.is_none());
+    let new = serde_json::json!({"seq":2,"epoch":1,"turn":4,"kind":"reply_progress","text":"新",
+        "reply":{"message_id":4,"revision":1,"ended":false}});
+    let current: FrontendEventInfo = serde_json::from_value(new).unwrap();
+    assert_eq!(current.reply.unwrap().message_id, 4);
 }

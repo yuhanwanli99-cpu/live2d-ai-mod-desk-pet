@@ -45,6 +45,7 @@ struct Request {
     serial: u64,
     rel: String,
     path: Result<PathBuf, String>,
+    save: bool,
 }
 
 struct Switch {
@@ -74,11 +75,21 @@ pub fn current() -> Option<String> {
 
 /// 先准备最新请求；窗口线程呈现首帧之前，现有选择与配置保持原样。
 pub fn select(rel: &str) {
+    schedule(rel, true, None);
+}
+
+pub fn reload(path: &std::path::Path) {
+    schedule("", false, Some(path.to_path_buf()));
+}
+
+fn schedule(rel: &str, save: bool, reload: Option<PathBuf>) {
     let generation = super::runtime::generation();
-    let path = catalog()
-        .filter(|c| c.builtin_rel_path == rel || c.entries.iter().any(|e| e.rel_path == rel))
-        .map(|c| c.root.join(rel))
-        .ok_or_else(|| "模型不在宿主目录列表中".to_string());
+    let path = reload.map(Ok).unwrap_or_else(|| {
+        catalog()
+            .filter(|c| c.builtin_rel_path == rel || c.entries.iter().any(|e| e.rel_path == rel))
+            .map(|c| c.root.join(rel))
+            .ok_or_else(|| "模型不在宿主目录列表中".to_string())
+    });
     with_switch(|state| {
         state.serial += 1;
         state.issue = None;
@@ -88,6 +99,7 @@ pub fn select(rel: &str) {
             serial: state.serial,
             rel: rel.to_owned(),
             path,
+            save,
         });
         start_worker(state);
     });
@@ -279,9 +291,7 @@ pub fn apply_pending(
     renderer: &mut OffscreenRenderer,
     present: impl FnOnce(&mut RgbaFrame) -> Result<(), String>,
 ) -> Option<PathBuf> {
-    let Some((request, result)) = with_switch(|state| state.result.take()) else {
-        return None;
-    };
+    let (request, result) = with_switch(|state| state.result.take())?;
     if !super::runtime::accepts(request.generation) {
         return None;
     }
@@ -302,8 +312,11 @@ pub fn apply_pending(
     });
     match first {
         Ok(()) => {
-            super::state::set_skin(&request.rel);
             let path = request.path.ok();
+            if !request.save {
+                return path;
+            }
+            super::state::set_skin(&request.rel);
             with_switch(|state| {
                 state.recent.retain(|rel| rel != &request.rel);
                 state.recent.insert(0, request.rel.clone());

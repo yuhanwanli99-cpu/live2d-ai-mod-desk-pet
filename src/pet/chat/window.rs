@@ -423,4 +423,5 @@ pub fn poll() {
         update_text();
     }
     refresh_title();
+    super::draft::poll();
 }

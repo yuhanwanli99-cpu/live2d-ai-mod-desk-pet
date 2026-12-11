@@ -96,6 +96,7 @@ enum Effect {
     Search,
     Expression(Option<usize>),
     Hit(crate::config::HitMode),
+    ClearHistory,
     Exit,
 }
 
@@ -116,6 +117,7 @@ fn effect_of(command: &Command) -> Effect {
         Command::Expression(index) => Effect::Expression(*index),
         Command::Hit(mode) => Effect::Hit(*mode),
         Command::Exit => Effect::Exit,
+        Command::ClearHistory => Effect::ClearHistory,
         Command::DialogToggle
         | Command::UserToggle
         | Command::AiToggle
@@ -146,9 +148,11 @@ fn dispatch(hwnd: Hwnd, command: Command, skins: &[(String, String)]) {
             tracing::info!(target: "desk_pet", on = next, "右键「置顶 / 取消置顶」");
         }
         Effect::BackToWeb => {
+            super::chat::retain_draft();
             let _ = std::thread::Builder::new()
                 .name("desk-pet-main-window".into())
                 .spawn(|| {
+                    super::chat::flush_draft();
                     if let Some(reason) = apply(Mode::Web).reason {
                         tracing::warn!(target: "desk_pet", "{reason}");
                     }
@@ -177,6 +181,7 @@ fn dispatch(hwnd: Hwnd, command: Command, skins: &[(String, String)]) {
             ShowWindow(hwnd, SW_HIDE);
         },
         Effect::Hit(mode) => super::hit::set_mode(hwnd, mode),
+        Effect::ClearHistory => super::chat::clear(),
         Effect::Exit => unsafe {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         },
@@ -217,6 +222,12 @@ pub(super) fn show_at(hwnd: Hwnd, at: Point) -> Lresult {
             children: Vec::new(),
         });
     }
+    groups[3].children.push(menu_state::Entry {
+        label: "清除对话历史".into(),
+        checked: false,
+        id: menu_state::ID_CLEAR_HISTORY,
+        enabled: true,
+    });
     let expression = super::expression::items();
     let skin_group = &mut groups[2].children;
     skin_group.push(menu_state::Entry {

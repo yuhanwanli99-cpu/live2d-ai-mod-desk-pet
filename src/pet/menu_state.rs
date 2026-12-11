@@ -65,6 +65,7 @@ pub enum Command {
     Search,
     Expression(Option<usize>),
     Hit(HitMode),
+    ClearHistory,
     Exit,
 }
 
@@ -92,6 +93,7 @@ pub const ID_SNAP: usize = 48;
 pub const ID_SEARCH: usize = 49;
 pub const ID_SCALE: usize = 50;
 pub const ID_OPACITY: usize = 60;
+pub const ID_CLEAR_HISTORY: usize = 71;
 pub const ID_AUTO_EXPRESSION: usize = 70;
 pub const ID_EXPRESSION: usize = 100;
 pub const ID_SKIN_BASE: usize = 10_000;
@@ -119,6 +121,7 @@ impl Command {
             ID_HIT_WINDOW => Self::Hit(HitMode::Window),
             ID_HIT_THROUGH => Self::Hit(HitMode::Through),
             ID_EXIT => Self::Exit,
+            ID_CLEAR_HISTORY => Self::ClearHistory,
             ID_REVEAL => Self::Reveal,
             ID_RECENTER => Self::Recenter,
             ID_GAZE => Self::Gaze,
@@ -224,6 +227,7 @@ pub fn apply(command: &Command) {
         | Command::Expression(_)
         | Command::HidePet
         | Command::Hit(_)
+        | Command::ClearHistory
         | Command::Exit => {}
     });
 }

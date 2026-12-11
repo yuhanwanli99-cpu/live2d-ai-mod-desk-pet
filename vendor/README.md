@@ -98,3 +98,5 @@ vendor 里手改协议字段 / 类型 / 错误码，也不要为了本地编译�
 `vendor` 不是本仓 workspace 成员，`cargo test` 不会跑它们；**不要**用
 `cargo test --manifest-path vendor/l2d/Cargo.toml` 当门禁（缺资产会失败）。
 需要跑 l2d 自己的测试时，回平台仓对应 rev 里跑。
+
+协议 2 兼容增量从主仓 ac2fd23b3c9c90aaaf8b09067a3a222681294b4c 同步。同步文件为协议 src/lib.rs、mod-system src/frontend.rs，其余文件沿用上表基线。

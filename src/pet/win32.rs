@@ -103,6 +103,7 @@ pub(crate) const WM_SIZE: u32 = 0x0005;
 pub(crate) const WM_SETFONT: u32 = 0x0030;
 pub(crate) const WM_DISPLAYCHANGE: u32 = 0x007e;
 pub(crate) const WM_SETTINGCHANGE: u32 = 0x001a;
+pub(crate) const WM_HOTKEY: u32 = 0x0312;
 pub(crate) const WM_MOUSEWHEEL: u32 = 0x020a;
 pub(crate) const WM_DPICHANGED: u32 = 0x02E0;
 pub(crate) const WS_CHILD: u32 = 0x4000_0000;
@@ -261,6 +262,8 @@ pub(crate) struct ScrollInfo {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    pub(super) fn RegisterHotKey(window: Hwnd, id: i32, modifiers: u32, key: u32) -> Bool;
+    pub(super) fn UnregisterHotKey(window: Hwnd, id: i32) -> Bool;
     pub(super) fn RegisterWindowMessageW(name: *const u16) -> u32;
     pub(super) fn LoadIconW(instance: Hinstance, name: *const u16) -> Handle;
     pub(super) fn GetKeyState(key: i32) -> i16;
@@ -448,6 +451,14 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    pub(super) fn FindFirstChangeNotificationW(
+        path: *const u16,
+        subtree: Bool,
+        filter: u32,
+    ) -> Handle;
+    pub(super) fn FindNextChangeNotification(handle: Handle) -> Bool;
+    pub(super) fn FindCloseChangeNotification(handle: Handle) -> Bool;
+    pub(super) fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     pub(super) fn GetModuleHandleW(name: *const u16) -> Hinstance;
 }
 

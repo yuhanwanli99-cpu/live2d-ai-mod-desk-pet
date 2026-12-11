@@ -34,6 +34,7 @@ use super::win32::*;
 use super::window_rect;
 use crate::config::{DeskPetConfig, HitMode};
 
+pub(super) mod bubble_popup;
 pub(super) mod geometry;
 mod loop_driver;
 mod surface;
@@ -203,6 +204,8 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     }
     super::live::publish(config);
     hit::install(config, Point { x, y });
+    let _hotkey =
+        super::state::wake_hotkey().then(|| super::tray_win::WakeHotkey::register(window.hwnd));
     let _tray = super::state::tray_enabled().then(|| super::tray_win::Tray::new(window.hwnd));
     let mut companion = super::companion::Companion::new(window.hwnd); // 窗开好后才分配事件通道
     hit::refresh_map(&first);
@@ -235,6 +238,8 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     let mut was_visible = true;
     let mut gaze = super::interaction::Gaze::default();
     let mut tap = None;
+    let mut active_path = model3;
+    let mut model_watch = super::model_watch::Watch::new(&active_path);
     let mut save_after = None;
     let mut saved_origin = (x, y);
     loop {
@@ -273,6 +278,7 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
             frame_time.clear();
         }
         if !visible {
+            companion.hide_bubbles();
             was_visible = false;
             accumulated = Duration::ZERO;
             wait_for_messages(Duration::from_millis(100))?;
@@ -320,6 +326,9 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
             }
         }
 
+        if model_watch.as_mut().is_some_and(|watch| watch.ready(now)) {
+            super::skin::reload(&active_path);
+        }
         if let Some(path) = super::skin::apply_pending(&mut renderer, |candidate| {
             if hit::mode() == HitMode::Window {
                 super::raise_alpha_floor_for_window_mode(candidate);
@@ -329,6 +338,10 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
             Ok(())
         }) {
             super::expression::reset(&path);
+            if active_path != path {
+                active_path = path;
+                model_watch = super::model_watch::Watch::new(&active_path);
+            }
         }
         super::expression::apply(renderer.core(), super::bridge::is_playing());
         let elapsed = (now - last_frame).min(MAX_CATCH_UP);

@@ -65,6 +65,8 @@ mod menu;
 pub(crate) mod mode;
 #[cfg(windows)]
 mod model_picker;
+#[cfg(windows)]
+mod model_watch;
 /// 窗线程与 HWND 槽（非 Windows 也编译：`start`/`shutdown` 要如实报「仅 Windows」）。
 pub(crate) mod runtime;
 /// 换肤（S4 起走宿主 ModModelCatalog）。
@@ -92,6 +94,9 @@ pub(crate) mod x11;
 mod x11_e2e_tests;
 
 // 探针与集成测试用的最小公开面（生产路径走 `runtime`，不经过这些）。
+#[cfg(windows)]
+pub(crate) use chat::install_shared_draft;
+
 pub use caps::{Caps, install as install_caps, install_readiness, install_say};
 
 // ── 进程型入口（S6 / M4）的最小公开面 ──────────────────────────────

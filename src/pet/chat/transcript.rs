@@ -22,6 +22,40 @@ pub fn push(who: &'static str, text: &str) {
         with_native(|n| n.waiting = false);
     }
     DIRTY.store(true, Ordering::SeqCst);
+    super::disk::save();
+}
+
+pub(super) fn restore(lines: Vec<(String, String)>) {
+    with_history(|history| {
+        for (who, text) in lines {
+            match who.as_str() {
+                "我" => history.push("我", &text),
+                "AI" => history.push("AI", &text),
+                _ => {}
+            }
+        }
+    });
+    DIRTY.store(true, Ordering::SeqCst);
+}
+
+pub(super) fn snapshot() -> Vec<(String, String)> {
+    with_history(|h| h.saved())
+}
+
+pub fn clear() {
+    with_history(History::clear);
+    DIRTY.store(true, Ordering::SeqCst);
+    super::disk::clear();
+}
+
+pub fn progress(message: u64, revision: u64, ended: bool, text: &str) {
+    if with_history(|history| history.reply_progress(message, revision, ended, text)) {
+        with_native(|n| n.waiting = false);
+        DIRTY.store(true, Ordering::SeqCst);
+        if ended {
+            super::disk::save();
+        }
+    }
 }
 
 const EM_GETSEL: u32 = 0x00b0;

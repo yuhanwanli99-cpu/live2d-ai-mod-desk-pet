@@ -143,6 +143,7 @@ pub fn map_frontend_event(event: &live2d_ai_mod_system::FrontendEvent) -> Option
     use live2d_ai_mod_system::FrontendEventKind;
     match &event.kind {
         FrontendEventKind::Sentence { text } => Some(PetEvent::Sentence(text.clone())),
+        FrontendEventKind::ReplyProgress { .. } => None,
         FrontendEventKind::UserLine { text } => Some(PetEvent::UserLine(text.clone())),
         FrontendEventKind::VoiceStarted => Some(PetEvent::VoiceStarted),
         FrontendEventKind::VoiceEnded | FrontendEventKind::NewEpoch => Some(PetEvent::VoiceEnded),

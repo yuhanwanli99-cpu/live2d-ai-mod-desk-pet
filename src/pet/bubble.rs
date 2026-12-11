@@ -334,11 +334,11 @@ pub fn overlay_with_bounds(
     dpi: u32,
     bounds: Option<super::bubble_layout::BubbleRect>,
     obstacles: &[super::bubble_layout::BubbleRect],
-) {
+) -> bool {
     let ai = if show_ai { state.text() } else { None };
     let user = if show_user { state.user_text() } else { None };
     if ai.is_none() && user.is_none() {
-        return;
+        return false;
     }
     let metrics = super::bubble_layout::DpiMetrics::new(dpi);
     let max_w = metrics.max_bubble_width(frame.width as i32);
@@ -358,12 +358,14 @@ pub fn overlay_with_bounds(
     } else {
         placed
     };
+    let painted = placed.ai.is_some() || placed.user.is_some();
     if let (Some(shown), Some(rect)) = (ai, placed.ai) {
         paint_one(frame, shown, rect, ai_cache, dpi, metrics);
     }
     if let (Some(shown), Some(rect)) = (user, placed.user) {
         paint_one(frame, shown, rect, user_cache, dpi, metrics);
     }
+    painted
 }
 
 #[cfg(test)]

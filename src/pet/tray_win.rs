@@ -56,6 +56,29 @@ impl Drop for Tray {
     }
 }
 
+/// 可选 Ctrl+Alt+F10，单独注册，失败时保留托盘。
+pub(super) struct WakeHotkey(Hwnd);
+
+const WAKE_ID: usize = 0x5a1;
+
+impl WakeHotkey {
+    pub(super) fn register(hwnd: Hwnd) -> Option<Self> {
+        const CTRL_ALT_NO_REPEAT: u32 = 0x4003;
+        const F10: u32 = 0x79;
+        if unsafe { RegisterHotKey(hwnd, WAKE_ID as i32, CTRL_ALT_NO_REPEAT, F10) } == 0 {
+            tracing::warn!(target: "desk_pet", "桌宠快捷键注册失败，可使用托盘或启动器");
+            return None;
+        }
+        Some(Self(hwnd))
+    }
+}
+
+impl Drop for WakeHotkey {
+    fn drop(&mut self) {
+        unsafe { UnregisterHotKey(self.0, WAKE_ID as i32) };
+    }
+}
+
 fn install(hwnd: Hwnd) {
     if !notify(ADD, hwnd) {
         tracing::warn!(target: "desk_pet", "托盘图标注册失败，可从启动器恢复角色");
@@ -78,6 +101,12 @@ fn notify(action: u32, window: Hwnd) -> bool {
 }
 
 pub(super) fn handle(hwnd: Hwnd, message: u32, wparam: Wparam, lparam: Lparam) -> bool {
+    if message == WM_HOTKEY && wparam == WAKE_ID {
+        unsafe {
+            SendMessageW(hwnd, WM_REVEAL_PET, 0, 0);
+        }
+        return true;
+    }
     if message != 0 && message == TASKBAR_CREATED.get() {
         install(hwnd);
         return true;

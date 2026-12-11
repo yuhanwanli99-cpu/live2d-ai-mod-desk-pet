@@ -28,11 +28,14 @@ pub struct Companion {
     user_cache: TextCache,
     /// 每帧读当前窗 DPI，跨显示器移动后不会继续用首次缩放。
     pet_hwnd: Hwnd,
+    popup: Option<super::window::bubble_popup::BubblePopup>,
+    streaming_turn: Option<u64>,
 }
 
 impl Companion {
     /// 建窗成功后调；此刻才有接收端，也才有麦克风/气泡这条旁路。
     pub fn new(pet_hwnd: Hwnd) -> Self {
+        super::chat::init_disk();
         Self {
             events: bridge::open_events(),
             frontend: bridge::subscribe_frontend(),
@@ -40,6 +43,8 @@ impl Companion {
             cache: TextCache::new(),
             user_cache: TextCache::new(),
             pet_hwnd,
+            popup: None,
+            streaming_turn: None,
         }
     }
 
@@ -50,6 +55,30 @@ impl Companion {
             while let Some(item) = rx.try_recv() {
                 match item {
                     live2d_ai_mod_system::FrontendEventItem::Event(ev) => {
+                        use live2d_ai_mod_system::FrontendEventKind;
+                        match &ev.kind {
+                            FrontendEventKind::ReplyProgress {
+                                text,
+                                revision,
+                                ended,
+                            } => {
+                                if let Some(turn) = ev.turn {
+                                    self.streaming_turn = Some(turn);
+                                    super::chat::progress(turn, *revision, *ended, text);
+                                }
+                            }
+                            FrontendEventKind::UserLine { text } => {
+                                self.streaming_turn = None;
+                                super::chat::push("我", text);
+                            }
+                            FrontendEventKind::Sentence { text }
+                                if self.streaming_turn.is_none()
+                                    || self.streaming_turn != ev.turn =>
+                            {
+                                super::chat::push("AI", text);
+                            }
+                            _ => {}
+                        }
                         bridge::publish_frontend_event(&ev);
                     }
                     // 溢出：本轮气泡允许丢（它只是展示面），按快照 resync 即可。
@@ -63,11 +92,9 @@ impl Companion {
             match event {
                 PetEvent::Sentence(text) => {
                     self.bubble.on_sentence(&text, now, bridge::is_playing());
-                    super::chat::push("AI", &text);
                 }
                 PetEvent::UserLine(text) => {
                     self.bubble.on_user_line(&text, now);
-                    super::chat::push("我", &text);
                 }
                 PetEvent::VoiceStarted => self.bubble.on_voice_started(),
                 PetEvent::VoiceEnded => self.bubble.on_voice_ended(),
@@ -86,12 +113,17 @@ impl Companion {
         super::chat::poll();
     }
 
+    pub fn hide_bubbles(&mut self) {
+        super::window::bubble_popup::BubblePopup::hide(&mut self.popup);
+    }
+
     pub fn overlay(&mut self, frame: &mut RgbaFrame) {
         let state = menu_state::get();
         let (show_user, show_ai) = menu_state::bubble_visibility(&state);
         if !(show_user && self.bubble.user_text().is_some()
             || show_ai && self.bubble.text().is_some())
         {
+            self.hide_bubbles();
             return;
         }
         let mut dpi = unsafe { GetDpiForWindow(self.pet_hwnd) };
@@ -129,7 +161,7 @@ impl Companion {
                 h: (work.bottom - origin.y).min(frame.height as i32) - y,
             }
         });
-        bubble::overlay_with_bounds(
+        if bubble::overlay_with_bounds(
             frame,
             &self.bubble,
             &mut self.cache,
@@ -139,7 +171,20 @@ impl Companion {
             dpi,
             bounds,
             &obstacles,
-        );
+        ) {
+            self.hide_bubbles();
+        } else {
+            super::window::bubble_popup::BubblePopup::show(
+                &mut self.popup,
+                self.pet_hwnd,
+                &self.bubble,
+                &mut self.cache,
+                &mut self.user_cache,
+                show_user,
+                show_ai,
+                dpi,
+            );
+        }
     }
 }
 
@@ -150,6 +195,7 @@ impl Drop for Companion {
         super::hit::cancel_drag();
         // 宠物窗关了，那块小窗不能留在屏幕上（它的消息循环也一起没了）。
         super::chat::close();
+        drop(self.popup.take());
         bridge::close_events();
     }
 }

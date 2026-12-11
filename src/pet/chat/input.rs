@@ -9,7 +9,7 @@ pub(super) fn text_of(control: Hwnd) -> String {
     String::from_utf16_lossy(&text[..written.max(0) as usize])
 }
 
-fn composing(input: Hwnd) -> bool {
+pub(super) fn is_composing(input: Hwnd) -> bool {
     if COMPOSING.load(Ordering::Relaxed) {
         return true;
     }
@@ -34,7 +34,7 @@ pub(super) fn submit() {
         return;
     };
     let draft = with_native(|native| native.retry.clone()).unwrap_or_else(|| text_of(input));
-    let Some(text) = submission(&draft, composing(input)) else {
+    let Some(text) = submission(&draft, is_composing(input)) else {
         return;
     };
     let text = text.to_owned();
@@ -111,13 +111,13 @@ pub(super) unsafe extern "system" fn input_proc(
         WM_IME_STARTCOMPOSITION => COMPOSING.store(true, Ordering::Relaxed),
         WM_IME_ENDCOMPOSITION => COMPOSING.store(false, Ordering::Relaxed),
         WM_GETDLGCODE if wparam == VK_RETURN => return DLGC_WANTMESSAGE,
-        WM_KEYDOWN if wparam == VK_RETURN && !composing(window) && !shift_down() => {
+        WM_KEYDOWN if wparam == VK_RETURN && !is_composing(window) && !shift_down() => {
             if lparam & (1 << 30) == 0 {
                 submit();
             }
             return 0;
         }
-        WM_CHAR if wparam == VK_RETURN && !composing(window) && !shift_down() => return 0,
+        WM_CHAR if wparam == VK_RETURN && !is_composing(window) && !shift_down() => return 0,
         _ => {}
     }
     unsafe { DefSubclassProc(window, message, wparam, lparam) }

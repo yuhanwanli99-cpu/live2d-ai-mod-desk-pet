@@ -31,6 +31,10 @@ struct Slot {
     placement: Option<super::window::geometry::Placement>,
     #[cfg(windows)]
     tray_enabled: bool,
+    #[cfg(windows)]
+    wake_hotkey: bool,
+    #[cfg(windows)]
+    history_enabled: bool,
 }
 
 static STATE: OnceLock<Mutex<Slot>> = OnceLock::new();
@@ -44,6 +48,10 @@ fn slot() -> &'static Mutex<Slot> {
             placement: None,
             #[cfg(windows)]
             tray_enabled: true,
+            #[cfg(windows)]
+            wake_hotkey: false,
+            #[cfg(windows)]
+            history_enabled: false,
         })
     })
 }
@@ -64,6 +72,14 @@ pub fn install(config: DeskPetConfig, raw_config: &Value) {
         s.skin = skin;
         #[cfg(windows)]
         {
+            s.wake_hotkey = raw_config
+                .get("wake_hotkey")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            s.history_enabled = raw_config
+                .get("history_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             s.tray_enabled = raw_config
                 .get("tray_enabled")
                 .and_then(Value::as_bool)
@@ -109,6 +125,16 @@ pub(super) fn set_placement(placement: super::window::geometry::Placement) {
 #[cfg(windows)]
 pub(super) fn tray_enabled() -> bool {
     with_slot(|slot| slot.tray_enabled)
+}
+
+#[cfg(windows)]
+pub(super) fn wake_hotkey() -> bool {
+    with_slot(|slot| slot.wake_hotkey)
+}
+
+#[cfg(windows)]
+pub(super) fn history_enabled() -> bool {
+    with_slot(|slot| slot.history_enabled)
 }
 
 #[cfg(test)]

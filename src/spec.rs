@@ -1,6 +1,6 @@
 //! `desk-pet` 的**静态**设置 schema。
 //!
-//! 只有四个键（合同见 [`crate::config`] 与 [`crate::config::DeskPetConfig`]）：
+//! 基本外观和可选功能（合同见 [`crate::config`] 与 [`crate::config::DeskPetConfig`]）：
 //! 前端按现有 Mod 卡片渲染，**不注入 HTML / JS**，也不另起第二套设置页。
 //!
 //! 同一份 schema 有两个入口，必须逐字段相同（单测
@@ -20,12 +20,12 @@ use live2d_ai_mod_system::{ModSettingField, ModSettingsSpec, SelectOption};
 use crate::DESCRIPTOR;
 
 /// 设置 schema 版本（前端缓存键；改字段就加 1）。
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 
 /// `hit` 的缺省字符串（与 [`crate::config::HIT_DEFAULT`] 一致）。
 pub const HIT_DEFAULT_TEXT: &str = "opaque";
 
-/// 本 Mod 的静态设置 schema（四个键，顺序即表单渲染顺序）。
+/// 本 Mod 的静态设置 schema（顺序即表单渲染顺序）。
 pub fn settings_spec() -> ModSettingsSpec {
     ModSettingsSpec {
         mod_id: DESCRIPTOR.id.to_string(),
@@ -71,6 +71,21 @@ pub fn settings_spec() -> ModSettingsSpec {
                 min: 0.25,
                 max: 0.9,
             },
+            ModSettingField::Bool {
+                key: "tray_enabled".into(),
+                label: "托盘唤醒（重启桌宠生效）".into(),
+                default: true,
+            },
+            ModSettingField::Bool {
+                key: "wake_hotkey".into(),
+                label: "全局唤醒 Ctrl+Alt+F10（重启桌宠生效）".into(),
+                default: false,
+            },
+            ModSettingField::Bool {
+                key: "history_enabled".into(),
+                label: "将桌宠对话历史保存在磁盘（重启桌宠生效）".into(),
+                default: false,
+            },
         ],
     }
 }
@@ -80,13 +95,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spec_is_valid_and_lists_the_four_contract_keys_in_order() {
+    fn spec_is_valid_and_lists_contract_keys_in_order() {
         let spec = settings_spec();
         assert!(spec.validate().is_ok(), "字段 key 必须唯一");
         let keys: Vec<&str> = spec.fields.iter().map(ModSettingField::key).collect();
         assert_eq!(
             keys,
-            vec!["hit", "opacity", "always_on_top", "height_ratio"]
+            vec![
+                "hit",
+                "opacity",
+                "always_on_top",
+                "height_ratio",
+                "tray_enabled",
+                "wake_hotkey",
+                "history_enabled"
+            ]
         );
         assert_eq!(spec.mod_id, DESCRIPTOR.id);
         assert_eq!(spec.version, SETTINGS_VERSION);
