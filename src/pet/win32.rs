@@ -35,6 +35,7 @@ pub(crate) type Bool = i32;
 
 // ── 窗口类名与常量（mingw-w64 头文件核对值） ──
 pub(crate) const CLASS_NAME: &str = "live2d-ai-desk-pet";
+pub(crate) const WS_BORDER: u32 = 0x0080_0000;
 pub(crate) const WS_POPUP: u32 = 0x8000_0000;
 pub(crate) const WS_VISIBLE: u32 = 0x1000_0000;
 pub(crate) const WS_EX_LAYERED: u32 = 0x0008_0000;
@@ -68,6 +69,8 @@ pub(crate) const WM_LBUTTONUP: u32 = 0x0202;
 pub(crate) const WM_CAPTURECHANGED: u32 = 0x0215;
 // ── 右键菜单（2026-11-17「回到网页」） ──
 pub(crate) const WM_NULL: u32 = 0x0000;
+pub(crate) const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub(crate) const WM_CONTEXTMENU: u32 = 0x007b;
 pub(crate) const WM_RBUTTONDOWN: u32 = 0x0204;
 pub(crate) const WM_RBUTTONUP: u32 = 0x0205;
 /// `MF_STRING` / `MF_BYCOMMAND` / `TPM_LEFTALIGN` 在 winuser.h 里都是 0。
@@ -244,8 +247,23 @@ pub(crate) fn last_os() -> std::io::Error {
 }
 
 // ── 手写 FFI（链接名 = Windows 导入库） ──
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct ScrollInfo {
+    pub(super) size: u32,
+    pub(super) mask: u32,
+    pub(super) min: i32,
+    pub(super) max: i32,
+    pub(super) page: u32,
+    pub(super) position: i32,
+    pub(super) track: i32,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
+    pub(super) fn RegisterWindowMessageW(name: *const u16) -> u32;
+    pub(super) fn LoadIconW(instance: Hinstance, name: *const u16) -> Handle;
+    pub(super) fn GetKeyState(key: i32) -> i16;
     pub(super) fn RegisterClassExW(class: *const WndClassExW) -> u16;
     pub(super) fn CreateWindowExW(
         ex_style: u32,
@@ -358,6 +376,7 @@ unsafe extern "system" {
     ) -> Bool;
     pub(super) fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> Bool;
     pub(super) fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
+    pub(super) fn GetScrollInfo(hwnd: Hwnd, bar: i32, info: *mut ScrollInfo) -> Bool;
     pub(super) fn SendMessageW(hwnd: Hwnd, message: u32, wparam: Wparam, lparam: Lparam)
     -> Lresult;
 }

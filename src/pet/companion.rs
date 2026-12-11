@@ -89,11 +89,47 @@ impl Companion {
     pub fn overlay(&mut self, frame: &mut RgbaFrame) {
         let state = menu_state::get();
         let (show_user, show_ai) = menu_state::bubble_visibility(&state);
+        if !(show_user && self.bubble.user_text().is_some()
+            || show_ai && self.bubble.text().is_some())
+        {
+            return;
+        }
         let mut dpi = unsafe { GetDpiForWindow(self.pet_hwnd) };
         if dpi == 0 {
             dpi = unsafe { GetDpiForSystem() };
         }
-        bubble::overlay_pair(
+        use super::bubble_layout::BubbleRect;
+        let origin = super::hit::origin();
+        let mut obstacles = Vec::with_capacity(2);
+        if let Some((x0, y0, x1, y1)) = frame.visible_bbox() {
+            let w = (x1 - x0) as i32;
+            let h = (y1 - y0) as i32;
+            obstacles.push(BubbleRect {
+                x: x0 as i32 + w / 5,
+                y: y0 as i32,
+                w: w * 3 / 5,
+                h: h / 3,
+            });
+        }
+        if let Some(chat) = super::chat::screen_rect() {
+            obstacles.push(BubbleRect {
+                x: chat.left - origin.x,
+                y: chat.top - origin.y,
+                w: chat.right - chat.left,
+                h: chat.bottom - chat.top,
+            });
+        }
+        let bounds = super::window::geometry::monitor_work(self.pet_hwnd).map(|work| {
+            let x = (work.left - origin.x).max(0);
+            let y = (work.top - origin.y).max(0);
+            BubbleRect {
+                x,
+                y,
+                w: (work.right - origin.x).min(frame.width as i32) - x,
+                h: (work.bottom - origin.y).min(frame.height as i32) - y,
+            }
+        });
+        bubble::overlay_with_bounds(
             frame,
             &self.bubble,
             &mut self.cache,
@@ -101,6 +137,8 @@ impl Companion {
             show_user,
             show_ai,
             dpi,
+            bounds,
+            &obstacles,
         );
     }
 }

@@ -152,7 +152,7 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
         if super::runtime::is_closing() || !window.pump()? {
             break; // DestroyNotify：窗已销毁
         }
-        super::skin::apply_pending(&mut renderer, |candidate| {
+        let _ = super::skin::apply_pending(&mut renderer, |candidate| {
             if config.hit == HitMode::Window {
                 super::raise_alpha_floor_for_window_mode(candidate);
             }

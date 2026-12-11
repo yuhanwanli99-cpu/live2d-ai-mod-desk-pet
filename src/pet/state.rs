@@ -29,6 +29,8 @@ struct Slot {
     skin: Option<String>,
     #[cfg(windows)]
     placement: Option<super::window::geometry::Placement>,
+    #[cfg(windows)]
+    tray_enabled: bool,
 }
 
 static STATE: OnceLock<Mutex<Slot>> = OnceLock::new();
@@ -40,6 +42,8 @@ fn slot() -> &'static Mutex<Slot> {
             skin: None,
             #[cfg(windows)]
             placement: None,
+            #[cfg(windows)]
+            tray_enabled: true,
         })
     })
 }
@@ -60,6 +64,10 @@ pub fn install(config: DeskPetConfig, raw_config: &Value) {
         s.skin = skin;
         #[cfg(windows)]
         {
+            s.tray_enabled = raw_config
+                .get("tray_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             s.placement = raw_config
                 .get("placement")
                 .and_then(|value| serde_json::from_value(value.clone()).ok());
@@ -96,6 +104,11 @@ pub(super) fn placement() -> Option<super::window::geometry::Placement> {
 pub(super) fn set_placement(placement: super::window::geometry::Placement) {
     with_slot(|slot| slot.placement = Some(placement.clone()));
     super::skin::save_placement(placement);
+}
+
+#[cfg(windows)]
+pub(super) fn tray_enabled() -> bool {
+    with_slot(|slot| slot.tray_enabled)
 }
 
 #[cfg(test)]

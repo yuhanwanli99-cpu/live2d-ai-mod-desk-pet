@@ -56,6 +56,14 @@ pub enum Command {
     ChatToggle,
     ChatTopmost(bool),
     HidePet,
+    Reveal,
+    Recenter,
+    Scale(u8),
+    Opacity(u8),
+    Gaze,
+    Snap,
+    Search,
+    Expression(Option<usize>),
     Hit(HitMode),
     Exit,
 }
@@ -77,9 +85,19 @@ pub const ID_HIT_OPAQUE: usize = 41;
 pub const ID_HIT_WINDOW: usize = 42;
 pub const ID_HIT_THROUGH: usize = 43;
 pub const ID_EXIT: usize = 44;
-pub const ID_SKIN_BASE: usize = 100;
-/// 皮肤段的上界（命令空间有界，越界 ID 一律不认）。
-pub const ID_SKIN_MAX: usize = ID_SKIN_BASE + 64;
+pub const ID_REVEAL: usize = 45;
+pub const ID_RECENTER: usize = 46;
+pub const ID_GAZE: usize = 47;
+pub const ID_SNAP: usize = 48;
+pub const ID_SEARCH: usize = 49;
+pub const ID_SCALE: usize = 50;
+pub const ID_OPACITY: usize = 60;
+pub const ID_AUTO_EXPRESSION: usize = 70;
+pub const ID_EXPRESSION: usize = 100;
+pub const ID_SKIN_BASE: usize = 10_000;
+
+pub const SCALES: [u8; 5] = [75, 100, 125, 150, 0];
+pub const OPACITIES: [u8; 4] = [45, 70, 100, 0];
 
 impl Command {
     #[must_use]
@@ -101,7 +119,22 @@ impl Command {
             ID_HIT_WINDOW => Self::Hit(HitMode::Window),
             ID_HIT_THROUGH => Self::Hit(HitMode::Through),
             ID_EXIT => Self::Exit,
-            n if (ID_SKIN_BASE..ID_SKIN_MAX).contains(&n) => Self::Skin(n - ID_SKIN_BASE),
+            ID_REVEAL => Self::Reveal,
+            ID_RECENTER => Self::Recenter,
+            ID_GAZE => Self::Gaze,
+            ID_SNAP => Self::Snap,
+            ID_SEARCH => Self::Search,
+            ID_AUTO_EXPRESSION => Self::Expression(None),
+            n if (ID_SCALE..ID_SCALE + SCALES.len()).contains(&n) => {
+                Self::Scale(SCALES[n - ID_SCALE])
+            }
+            n if (ID_OPACITY..ID_OPACITY + OPACITIES.len()).contains(&n) => {
+                Self::Opacity(OPACITIES[n - ID_OPACITY])
+            }
+            n if (ID_EXPRESSION..ID_SKIN_BASE).contains(&n) => {
+                Self::Expression(Some(n - ID_EXPRESSION))
+            }
+            n if (ID_SKIN_BASE..=u32::MAX as usize).contains(&n) => Self::Skin(n - ID_SKIN_BASE),
             _ => return None,
         })
     }
@@ -116,6 +149,8 @@ pub struct MenuState {
     pub voice: VoiceMode,
     pub chat_open: bool,
     pub chat_topmost: bool,
+    pub gaze: bool,
+    pub snap: bool,
 }
 
 impl Default for MenuState {
@@ -127,6 +162,8 @@ impl Default for MenuState {
             voice: VoiceMode::Off,
             chat_open: false,
             chat_topmost: false,
+            gaze: true,
+            snap: true,
         }
     }
 }
@@ -138,6 +175,8 @@ static STATE: Mutex<MenuState> = Mutex::new(MenuState {
     voice: VoiceMode::Off,
     chat_open: false,
     chat_topmost: false,
+    gaze: true,
+    snap: true,
 });
 
 fn with_state<R>(f: impl FnOnce(&mut MenuState) -> R) -> R {
@@ -171,10 +210,18 @@ pub fn apply(command: &Command) {
         Command::Voice(mode) => s.voice = *mode,
         Command::ChatToggle => s.chat_open = !s.chat_open,
         Command::ChatTopmost(on) => s.chat_topmost = *on,
+        Command::Gaze => s.gaze = !s.gaze,
+        Command::Snap => s.snap = !s.snap,
         // 置顶的实际状态在 live.rs / config 里，皮肤在 skin.rs 里。
         Command::TopmostToggle
         | Command::BackToWeb
         | Command::Skin(_)
+        | Command::Reveal
+        | Command::Recenter
+        | Command::Scale(_)
+        | Command::Opacity(_)
+        | Command::Search
+        | Command::Expression(_)
         | Command::HidePet
         | Command::Hit(_)
         | Command::Exit => {}
@@ -223,103 +270,115 @@ fn entry(label: &str, id: usize, checked: bool, enabled: bool) -> Entry {
 /// `active_skin` 是其中打勾的那一项索引；`topmost` 来自 `live.rs`。
 #[must_use]
 pub fn build(state: &MenuState, topmost: bool, skins: &[String], active_skin: usize) -> Vec<Group> {
+    let scale = SCALES.iter().enumerate().map(|(i, &value)| {
+        let name = if value == 0 {
+            "重置缩放".into()
+        } else {
+            format!("缩放 {value}%")
+        };
+        entry(&name, ID_SCALE + i, false, true)
+    });
+    let opacity = OPACITIES.iter().enumerate().map(|(i, &value)| {
+        let name = if value == 0 {
+            "恢复默认透明度".into()
+        } else {
+            format!("不透明度 {value}%")
+        };
+        entry(&name, ID_OPACITY + i, false, true)
+    });
+    let recent = skins
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i == active_skin || *i < 8)
+        .map(|(i, name)| entry(name, ID_SKIN_BASE + i, i == active_skin, true));
+    let models = recent
+        .chain([entry("搜索所有模型…", ID_SEARCH, false, !skins.is_empty())])
+        .collect();
     vec![
-        // 1) 对话框显示 / 隐藏。父项是 MF_POPUP（Win32 的弹出项本身不能
-        //    再带命令），所以「显示 / 隐藏」放在子菜单第一行，两个子开关随后。
-        Group {
-            label: "对话框显示 / 隐藏".to_string(),
-            command: None,
-            checked: state.dialog_on,
-            children: vec![
-                entry(
-                    if state.dialog_on {
-                        "隐藏全部"
-                    } else {
-                        "显示"
-                    },
-                    ID_DIALOG,
-                    state.dialog_on,
-                    true,
-                ),
-                entry("输入消息", ID_USER, state.show_user, state.dialog_on),
-                entry("AI 回复", ID_AI, state.show_ai, state.dialog_on),
+        group(
+            "角色窗口",
+            vec![
+                entry("显示角色", ID_REVEAL, false, true),
+                entry("隐藏角色", ID_HIDE_PET, false, true),
+                entry("置顶", ID_TOPMOST, topmost, true),
+                entry("仅命中角色像素", ID_HIT_OPAQUE, false, true),
+                entry("命中整个窗口", ID_HIT_WINDOW, false, true),
+                entry("整窗穿透", ID_HIT_THROUGH, false, true),
+                entry("移回可见区域", ID_RECENTER, false, true),
+                entry("贴边吸附", ID_SNAP, state.snap, true),
+                entry("目光跟随", ID_GAZE, state.gaze, true),
             ],
-        },
-        // 2) 置顶 / 取消置顶（单项，勾在当前态上）。
-        Group {
-            label: if topmost { "取消置顶" } else { "置顶" }.to_string(),
-            command: Some(ID_TOPMOST),
-            checked: topmost,
-            children: Vec::new(),
-        },
-        // 3) 回到 web 版本。
-        Group {
-            label: "回到 web 版本".to_string(),
-            command: Some(ID_BACK_TO_WEB),
-            checked: false,
-            children: Vec::new(),
-        },
-        // 4) 开启语音输入：三档互斥，缺省关闭。
-        Group {
-            label: "开启语音输入".to_string(),
-            command: None,
-            checked: false,
-            children: [VoiceMode::Always, VoiceMode::Hold, VoiceMode::Off]
-                .iter()
-                .map(|mode| entry(mode.label(), mode.id(), state.voice == *mode, true))
-                .collect(),
-        },
-        // 5) 切换皮肤：一项一个已安装模型。
-        Group {
-            label: "切换皮肤".to_string(),
-            command: None,
-            checked: false,
-            children: skins
-                .iter()
-                .take(ID_SKIN_MAX - ID_SKIN_BASE)
-                .enumerate()
-                .map(|(i, name)| entry(name, ID_SKIN_BASE + i, i == active_skin, true))
-                .collect(),
-        },
-        // 6) 简易会话框：开 / 关 + 独立置顶。
-        Group {
-            label: "简易会话框".to_string(),
-            command: None,
-            checked: state.chat_open,
-            children: vec![
+        ),
+        group("外观", scale.chain(opacity).collect()),
+        group("模型与表情", models),
+        group(
+            "聊天与声音",
+            vec![
                 entry(
-                    if state.chat_open { "关闭" } else { "打开" },
+                    if state.chat_open {
+                        "关闭独立对话"
+                    } else {
+                        "打开独立对话"
+                    },
                     ID_CHAT_TOGGLE,
                     state.chat_open,
                     true,
                 ),
                 entry(
-                    "置顶",
-                    ID_CHAT_TOPMOST,
-                    state.chat_open && state.chat_topmost,
+                    "独立对话置顶",
+                    if state.chat_topmost {
+                        ID_CHAT_NOTOPMOST
+                    } else {
+                        ID_CHAT_TOPMOST
+                    },
+                    state.chat_topmost && state.chat_open,
                     state.chat_open,
+                ),
+                entry("角色气泡", ID_DIALOG, state.dialog_on, true),
+                entry("用户气泡", ID_USER, state.show_user, state.dialog_on),
+                entry("AI 气泡", ID_AI, state.show_ai, state.dialog_on),
+                entry(
+                    "关闭语音输入",
+                    ID_VOICE_OFF,
+                    state.voice == VoiceMode::Off,
+                    true,
                 ),
                 entry(
-                    "非置顶",
-                    ID_CHAT_NOTOPMOST,
-                    state.chat_open && !state.chat_topmost,
-                    state.chat_open,
+                    "按住说话",
+                    ID_VOICE_HOLD,
+                    state.voice == VoiceMode::Hold,
+                    true,
+                ),
+                entry(
+                    "常开语音输入",
+                    ID_VOICE_ALWAYS,
+                    state.voice == VoiceMode::Always,
+                    true,
                 ),
             ],
+        ),
+        Group {
+            label: "切回主窗口".into(),
+            command: Some(ID_BACK_TO_WEB),
+            checked: false,
+            children: Vec::new(),
         },
         Group {
-            label: "角色窗口".to_string(),
-            command: None,
+            label: "退出桌宠".into(),
+            command: Some(ID_EXIT),
             checked: false,
-            children: vec![
-                entry("隐藏角色（可从启动器恢复）", ID_HIDE_PET, false, true),
-                entry("仅命中角色像素", ID_HIT_OPAQUE, false, true),
-                entry("命中整个窗口", ID_HIT_WINDOW, false, true),
-                entry("整窗穿透（可从启动器恢复）", ID_HIT_THROUGH, false, true),
-                entry("退出桌宠", ID_EXIT, false, true),
-            ],
+            children: Vec::new(),
         },
     ]
+}
+
+fn group(label: &str, children: Vec<Entry>) -> Group {
+    Group {
+        label: label.to_owned(),
+        command: None,
+        checked: false,
+        children,
+    }
 }
 
 #[cfg(test)]

@@ -55,6 +55,13 @@ pub fn nudge_opacity(delta: f32) -> DeskPetConfig {
     })
 }
 
+pub fn set_opacity(value: f32) -> DeskPetConfig {
+    with_live(|slot| {
+        slot.opacity = value.clamp(OPACITY_MIN, OPACITY_MAX);
+        *slot
+    })
+}
+
 pub fn set_always_on_top(on: bool) -> DeskPetConfig {
     with_live(|slot| {
         slot.always_on_top = on;

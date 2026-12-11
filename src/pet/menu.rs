@@ -89,6 +89,12 @@ enum Effect {
     Voice,
     Chat,
     HidePet,
+    Reveal,
+    Recenter,
+    Scale(u8),
+    Opacity(u8),
+    Search,
+    Expression(Option<usize>),
     Hit(crate::config::HitMode),
     Exit,
 }
@@ -102,9 +108,19 @@ fn effect_of(command: &Command) -> Effect {
         Command::Voice(_) => Effect::Voice,
         Command::ChatToggle | Command::ChatTopmost(_) => Effect::Chat,
         Command::HidePet => Effect::HidePet,
+        Command::Reveal => Effect::Reveal,
+        Command::Recenter => Effect::Recenter,
+        Command::Scale(value) => Effect::Scale(*value),
+        Command::Opacity(value) => Effect::Opacity(*value),
+        Command::Search => Effect::Search,
+        Command::Expression(index) => Effect::Expression(*index),
         Command::Hit(mode) => Effect::Hit(*mode),
         Command::Exit => Effect::Exit,
-        Command::DialogToggle | Command::UserToggle | Command::AiToggle => Effect::None,
+        Command::DialogToggle
+        | Command::UserToggle
+        | Command::AiToggle
+        | Command::Gaze
+        | Command::Snap => Effect::None,
     }
 }
 
@@ -138,6 +154,25 @@ fn dispatch(hwnd: Hwnd, command: Command, skins: &[(String, String)]) {
                     }
                 });
         }
+        Effect::Reveal => unsafe {
+            SendMessageW(hwnd, WM_REVEAL_PET, 0, 0);
+        },
+        Effect::Recenter => {
+            super::window::geometry::request(super::window::geometry::Request::Recenter)
+        }
+        Effect::Scale(value) => {
+            super::window::geometry::request(super::window::geometry::Request::Preset(value))
+        }
+        Effect::Opacity(value) => {
+            let opacity = if value == 0 {
+                crate::config::OPACITY_DEFAULT
+            } else {
+                f32::from(value) / 100.
+            };
+            remember(live::set_opacity(opacity));
+        }
+        Effect::Search => super::model_picker::open(hwnd, skins),
+        Effect::Expression(index) => super::expression::select(index),
         Effect::HidePet => unsafe {
             ShowWindow(hwnd, SW_HIDE);
         },
@@ -161,6 +196,14 @@ pub fn show(hwnd: Hwnd, cx: i32, cy: i32, on_pet: bool) -> Lresult {
     if !on_pet {
         return 0;
     }
+    let mut at = Point { x: cx, y: cy };
+    if unsafe { ClientToScreen(hwnd, &mut at) } == 0 {
+        return 0;
+    }
+    show_at(hwnd, at)
+}
+
+pub(super) fn show_at(hwnd: Hwnd, at: Point) -> Lresult {
     let state = menu_state::get();
     let topmost = live::get().always_on_top;
     let skins = skin::installed();
@@ -174,19 +217,31 @@ pub fn show(hwnd: Hwnd, cx: i32, cy: i32, on_pet: bool) -> Lresult {
             children: Vec::new(),
         });
     }
+    let expression = super::expression::items();
+    let skin_group = &mut groups[2].children;
+    skin_group.push(menu_state::Entry {
+        label: "恢复自动表情".into(),
+        id: menu_state::ID_AUTO_EXPRESSION,
+        checked: expression.0.is_none(),
+        enabled: !expression.1.is_empty(),
+    });
+    for (index, name) in expression.1.into_iter().enumerate() {
+        skin_group.push(menu_state::Entry {
+            label: name,
+            id: menu_state::ID_EXPRESSION + index,
+            checked: expression.0 == Some(index),
+            enabled: true,
+        });
+    }
     let active = super::hit::mode();
     for entry in groups.iter_mut().flat_map(|group| &mut group.children) {
         if let Some(Command::Hit(mode)) = Command::from_id(entry.id) {
             entry.checked = mode == active;
         }
     }
-    let mut at = Point { x: cx, y: cy };
     // SAFETY: 菜单句柄由本函数创建，父菜单最后按一次 DestroyMenu 递归销毁；
     // `labels` 里所有宽字符串在整个菜单构建期间存活；`at` 是栈上 POINT。
     unsafe {
-        if ClientToScreen(hwnd, &mut at) == 0 {
-            return 0;
-        }
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return 0;
@@ -237,12 +292,9 @@ mod tests {
         let skins = [("bai".to_string(), "bai/runtime/bai.model3.json".to_string())];
         let names: Vec<String> = skins.iter().map(|(n, _)| n.clone()).collect();
         let groups = menu_state::build(&menu_state::MenuState::default(), true, &names, 0);
-        assert_eq!(groups.len(), 7);
-        assert_eq!(groups[0].children.len(), 3, "对话框：总开关 + 两个子开关");
-        assert_eq!(groups[3].children.len(), 3, "语音：常开 / 长按 / 关闭");
-        assert_eq!(groups[4].children.len(), 1, "皮肤：一项一个模型");
-        assert_eq!(groups[5].children.len(), 3, "会话框：开/关 + 置顶/非置顶");
-        assert!(groups[1].children.is_empty() && groups[2].children.is_empty());
-        assert_eq!(groups[6].children.len(), 5);
+        let item_counts: Vec<_> = groups.iter().map(|group| group.children.len()).collect();
+        assert_eq!(item_counts, [9, 9, 2, 8, 0, 0]);
+        assert_eq!(groups[4].command, Some(menu_state::ID_BACK_TO_WEB));
+        assert_eq!(groups[5].command, Some(menu_state::ID_EXIT));
     }
 }

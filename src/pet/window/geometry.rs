@@ -212,8 +212,10 @@ pub(super) fn snapshot(
     })
 }
 
-pub(super) enum Request {
+pub(in crate::pet) enum Request {
     Layout,
+    Recenter,
+    Preset(u8),
     Dpi { dpi: u32, suggested: Rect },
     Wheel { steps: f64, pointer: Point },
 }
@@ -222,7 +224,7 @@ thread_local! {
     static REQUESTS: std::cell::RefCell<Vec<Request>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(super) fn request(message: Request) {
+pub(in crate::pet) fn request(message: Request) {
     REQUESTS.with(|queue| {
         let mut queue = queue.borrow_mut();
         if queue.len() == 32 {
@@ -247,6 +249,8 @@ pub(super) fn target(
     let current = rect_at(origin, width, height);
     let (reference, next_dpi, next_logical, pointer, save) = match request {
         Request::Layout => (current, None, logical, None, false),
+        Request::Recenter => (current, None, logical, None, true),
+        Request::Preset(_) => (current, Some(dpi), logical, None, true),
         Request::Dpi { dpi, suggested } => (suggested, Some(dpi), logical, None, false),
         Request::Wheel { steps, pointer } => (
             current,
@@ -259,8 +263,24 @@ pub(super) fn target(
     let monitor = unsafe { MonitorFromRect(&reference, 1) };
     let (work, _) = monitor_info(monitor)?;
     let next_dpi = next_dpi.unwrap_or_else(|| dpi_for(monitor)).max(96);
+    let next_logical = if let Request::Preset(percent) = request {
+        let factor = if percent == 0 {
+            1.
+        } else {
+            f64::from(percent) / 100.
+        };
+        f64::from(work_extent(work).1) * f64::from(crate::config::HEIGHT_RATIO_DEFAULT) * 96.
+            / f64::from(next_dpi)
+            * factor
+    } else {
+        next_logical
+    };
     let (new_w, new_h) = size_at(work, next_logical, next_dpi);
     let new_origin = match pointer {
+        None if matches!(request, Request::Recenter) => Point {
+            x: work.left + (work_extent(work).0 - new_w) / 2,
+            y: work.top + (work_extent(work).1 - new_h) / 2,
+        },
         Some(pointer) => Point {
             x: pointer.x
                 - (f64::from(pointer.x - origin.x) / f64::from(width) * f64::from(new_w)).round()

@@ -309,6 +309,32 @@ pub fn overlay_pair(
     show_ai: bool,
     dpi: u32,
 ) {
+    overlay_with_bounds(
+        frame,
+        state,
+        ai_cache,
+        user_cache,
+        show_user,
+        show_ai,
+        dpi,
+        None,
+        &[],
+    );
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_with_bounds(
+    frame: &mut RgbaFrame,
+    state: &BubbleState,
+    ai_cache: &mut TextCache,
+    user_cache: &mut TextCache,
+    show_user: bool,
+    show_ai: bool,
+    dpi: u32,
+    bounds: Option<super::bubble_layout::BubbleRect>,
+    obstacles: &[super::bubble_layout::BubbleRect],
+) {
     let ai = if show_ai { state.text() } else { None };
     let user = if show_user { state.user_text() } else { None };
     if ai.is_none() && user.is_none() {
@@ -327,6 +353,11 @@ pub fn overlay_pair(
         user_size,
         metrics,
     );
+    let placed = if let Some(bounds) = bounds {
+        super::bubble_layout::avoid_obstacles(placed, bounds, obstacles, metrics.gap)
+    } else {
+        placed
+    };
     if let (Some(shown), Some(rect)) = (ai, placed.ai) {
         paint_one(frame, shown, rect, ai_cache, dpi, metrics);
     }

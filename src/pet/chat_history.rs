@@ -8,6 +8,7 @@ pub const MAX_ENTRY_CHARS: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Line {
+    id: u64,
     who: &'static str,
     text: String,
 }
@@ -15,12 +16,14 @@ struct Line {
 #[derive(Debug, Default)]
 pub struct History {
     lines: VecDeque<Line>,
+    next_id: u64,
 }
 
 impl History {
     pub const fn new() -> Self {
         Self {
             lines: VecDeque::new(),
+            next_id: 0,
         }
     }
 
@@ -34,7 +37,9 @@ impl History {
             owned.extend(text.chars().take(MAX_ENTRY_CHARS));
             owned.push('…');
         }
+        self.next_id += 1;
         self.lines.push_back(Line {
+            id: self.next_id,
             who,
             text: if owned.is_empty() {
                 text.to_string()
@@ -47,15 +52,20 @@ impl History {
         }
     }
 
+    pub fn items(&self) -> impl Iterator<Item = (u64, String)> + '_ {
+        self.lines
+            .iter()
+            .map(|line| (line.id, format!("{}：{}", line.who, line.text)))
+    }
+
     /// Win32 多行 EDIT 使用 CRLF；存储中的每条正文不被气泡截断。
     #[must_use]
     pub fn rendered_text(&self) -> String {
         if self.lines.is_empty() {
             return "（还没有对话）".to_string();
         }
-        self.lines
-            .iter()
-            .map(|line| format!("{}：{}", line.who, line.text))
+        self.items()
+            .map(|(_, text)| text)
             .collect::<Vec<_>>()
             .join("\r\n")
     }

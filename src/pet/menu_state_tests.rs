@@ -27,32 +27,17 @@ fn groups_are_all_present_in_the_order_of_the_plan() {
     let _guard = crate::pet::test_guard();
     reset();
     let groups = build(&get(), true, &["bai".to_string()], 0);
-    assert_eq!(groups.len(), 7);
     assert_eq!(
         labels(&groups),
         vec![
-            "对话框显示 / 隐藏",
-            "取消置顶",
-            "回到 web 版本",
-            "开启语音输入",
-            "切换皮肤",
-            "简易会话框",
             "角色窗口",
+            "外观",
+            "模型与表情",
+            "聊天与声音",
+            "切回主窗口",
+            "退出桌宠",
         ]
     );
-    // 不许回到旧版那五项。
-    for forbidden in ["淡一点", "浓一点", "打开对话", "透明度"] {
-        assert!(
-            !groups.iter().any(|g| g.label.contains(forbidden)),
-            "菜单里不该还有 {forbidden}"
-        );
-        assert!(
-            !groups
-                .iter()
-                .flat_map(|g| g.children.iter())
-                .any(|e| e.label.contains(forbidden))
-        );
-    }
 }
 
 #[test]
@@ -64,9 +49,9 @@ fn dialog_parent_off_hides_both_children_pixels() {
     assert_eq!(bubble_visibility(&s), (false, false));
     // 父项关掉时两个子开关不可选（置灰），但「显示」总还能点回来。
     let groups = build(&s, false, &[], 0);
-    assert_eq!(groups[0].children[0].label, "显示");
-    assert!(!groups[0].children[1].enabled);
-    assert!(!groups[0].children[2].enabled);
+    assert!(groups[3].children[2].enabled);
+    assert!(!groups[3].children[3].enabled);
+    assert!(!groups[3].children[4].enabled);
     apply(&Command::DialogToggle);
     assert_eq!(bubble_visibility(&get()), (true, true));
 }
@@ -93,7 +78,7 @@ fn voice_modes_are_mutually_exclusive_and_only_one_is_checked() {
         let checked: Vec<usize> = groups[3]
             .children
             .iter()
-            .filter(|e| e.checked)
+            .filter(|e| e.checked && matches!(Command::from_id(e.id), Some(Command::Voice(_))))
             .map(|e| e.id)
             .collect();
         assert_eq!(checked, vec![mode.id()], "{mode:?} 只能自己打勾");
@@ -106,15 +91,15 @@ fn chat_topmost_is_independent_and_only_available_when_open() {
     let _guard = crate::pet::test_guard();
     reset();
     let groups = build(&get(), true, &[], 0);
-    let chat = &groups[5].children;
-    assert!(!chat[1].enabled && !chat[2].enabled, "框没开时不可选");
+    let chat = &groups[3].children;
+    assert!(!chat[1].enabled, "框没开时不可选");
     apply(&Command::ChatToggle);
     apply(&Command::ChatTopmost(true));
     let s = get();
     assert!(s.chat_open && s.chat_topmost);
     // 角色窗置顶与否不改这块小窗的状态：两者分别存。
-    assert!(build(&s, false, &[], 0)[5].children[1].checked);
-    assert!(build(&s, true, &[], 0)[5].children[1].checked);
+    assert!(build(&s, false, &[], 0)[3].children[1].checked);
+    assert!(build(&s, true, &[], 0)[3].children[1].checked);
 }
 
 #[test]
@@ -123,8 +108,9 @@ fn skin_entries_get_stable_ids_and_one_check() {
     reset();
     let skins = vec!["bai".to_string(), "neko".to_string()];
     let groups = build(&get(), false, &skins, 1);
-    let skin = &groups[4].children;
-    assert_eq!(skin.len(), 2);
+    let skin = &groups[2].children;
+    assert_eq!(skin.len(), 3);
+    assert_eq!(skin[2].id, ID_SEARCH);
     assert_eq!(skin[0].id, ID_SKIN_BASE);
     assert_eq!(skin[1].id, ID_SKIN_BASE + 1);
     assert!(!skin[0].checked && skin[1].checked);
@@ -148,5 +134,9 @@ fn every_built_command_id_round_trips() {
         }
     }
     assert_eq!(Command::from_id(ID_BACK_TO_WEB), Some(Command::BackToWeb));
-    assert_eq!(Command::from_id(999_999), None);
+    assert_eq!(Command::from_id(99), None);
+    assert_eq!(
+        Command::from_id(ID_SKIN_BASE + 175),
+        Some(Command::Skin(175))
+    );
 }

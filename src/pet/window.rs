@@ -66,6 +66,9 @@ unsafe extern "system" fn wnd_proc(
     wparam: Wparam,
     lparam: Lparam,
 ) -> Lresult {
+    if super::tray_win::handle(hwnd, message, wparam, lparam) {
+        return 0;
+    }
     match message {
         WM_DESTROY => {
             super::runtime::begin_close();
@@ -152,6 +155,7 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     // 当前皮肤；没选过就是出厂 bai。能力不可用 ⇒ 如实失败（不猜路径）。
     let model3 = super::skin::model_path()
         .ok_or_else(|| "模型目录能力不可用（宿主未注入 ModModelCatalog）".to_string())?;
+    super::expression::reset(&model3);
     let package = ModelPackage::load(&model3)
         .map_err(|e| format!("加载皮套包失败（{}）: {e}", model3.display()))?;
     let loaded = LoadedModel::resolve(package).map_err(|e| format!("解析皮套失败: {e}"))?;
@@ -199,6 +203,7 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     }
     super::live::publish(config);
     hit::install(config, Point { x, y });
+    let _tray = super::state::tray_enabled().then(|| super::tray_win::Tray::new(window.hwnd));
     let mut companion = super::companion::Companion::new(window.hwnd); // 窗开好后才分配事件通道
     hit::refresh_map(&first);
     window.present(&first, super::live::opacity(), chroma)?;
@@ -228,6 +233,8 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
     let mut frame_time = Vec::new();
     let mut frame = first;
     let mut was_visible = true;
+    let mut gaze = super::interaction::Gaze::default();
+    let mut tap = None;
     let mut save_after = None;
     let mut saved_origin = (x, y);
     loop {
@@ -313,15 +320,21 @@ pub fn run_once(config: DeskPetConfig) -> Result<(), String> {
             }
         }
 
-        super::skin::apply_pending(&mut renderer, |candidate| {
+        if let Some(path) = super::skin::apply_pending(&mut renderer, |candidate| {
             if hit::mode() == HitMode::Window {
                 super::raise_alpha_floor_for_window_mode(candidate);
             }
             window.present(candidate, super::live::opacity(), chroma)?;
             hit::refresh_map(candidate);
             Ok(())
-        });
-        accumulated += (now - last_frame).min(MAX_CATCH_UP);
+        }) {
+            super::expression::reset(&path);
+        }
+        super::expression::apply(renderer.core(), super::bridge::is_playing());
+        let elapsed = (now - last_frame).min(MAX_CATCH_UP);
+        accumulated += elapsed;
+        tap = hit::take_tap().or(tap);
+        apply_pointer_pose(window.hwnd, renderer.core(), &mut gaze, tap, now, elapsed);
         last_frame = now;
         let mut steps = 0;
         while accumulated >= step && steps < MAX_STEPS_PER_FRAME {
@@ -394,5 +407,48 @@ fn resize(
                 .map_err(|err| err.to_string())?;
             Err(error)
         }
+    }
+}
+
+fn apply_pointer_pose(
+    hwnd: Hwnd,
+    model: &mut l2d::renderer::ModelRendererCore,
+    gaze: &mut super::interaction::Gaze,
+    tap: Option<Instant>,
+    now: Instant,
+    elapsed: Duration,
+) {
+    const EYE_X: &str = "ParamEyeBallX";
+    const EYE_Y: &str = "ParamEyeBallY";
+    const NOD: &str = "ParamAngleY";
+    let speaking = super::bridge::is_playing();
+    let mut rect = Rect::default();
+    let mut pointer = Point::default();
+    let enabled = super::menu_state::get().gaze;
+    let target = if enabled
+        && !speaking
+        && unsafe { GetWindowRect(hwnd, &mut rect) != 0 && GetCursorPos(&mut pointer) != 0 }
+    {
+        let w = (rect.right - rect.left).max(1) as f32;
+        let h = (rect.bottom - rect.top).max(1) as f32;
+        let x = (pointer.x - rect.left) as f32 / w - 0.5;
+        let y = (pointer.y - rect.top) as f32 / h - 0.35;
+        (x.abs() <= 1. && y.abs() <= 1.).then_some([x, -y])
+    } else {
+        None
+    };
+    let [x, y] = gaze.step(target, elapsed);
+    if enabled && !speaking && (target.is_some() || x.abs().max(y.abs()) > 0.004) {
+        model.set_parameter(EYE_X, x);
+        model.set_parameter(EYE_Y, y);
+    } else {
+        model.clear_parameter(EYE_X);
+        model.clear_parameter(EYE_Y);
+    }
+    let tap_phase = tap.map(|t| now.saturating_duration_since(t).as_secs_f32() / 0.32);
+    if !speaking && let Some(phase) = tap_phase.filter(|&phase| phase < 1.) {
+        model.set_parameter(NOD, -7. * (phase * std::f32::consts::PI).sin());
+    } else {
+        model.clear_parameter(NOD);
     }
 }

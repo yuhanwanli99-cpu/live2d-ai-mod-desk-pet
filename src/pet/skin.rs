@@ -37,6 +37,7 @@ static SWITCH: Mutex<Switch> = Mutex::new(Switch {
     placement: None,
     working: false,
     issue: None,
+    recent: Vec::new(),
 });
 
 struct Request {
@@ -54,6 +55,7 @@ struct Switch {
     placement: Option<serde_json::Value>,
     working: bool,
     issue: Option<String>,
+    recent: Vec<String>,
 }
 
 fn with_switch<T>(f: impl FnOnce(&mut Switch) -> T) -> T {
@@ -255,6 +257,8 @@ pub fn installed() -> Vec<(String, String)> {
         out.push((display_name(builtin), builtin.to_string()));
         out.sort_by(|a, b| a.1.cmp(&b.1));
     }
+    let recent = with_switch(|state| state.recent.clone());
+    out.sort_by_key(|(_, rel)| recent.iter().position(|r| r == rel).unwrap_or(usize::MAX));
     out
 }
 
@@ -274,12 +278,12 @@ pub fn active_index(list: &[(String, String)]) -> usize {
 pub fn apply_pending(
     renderer: &mut OffscreenRenderer,
     present: impl FnOnce(&mut RgbaFrame) -> Result<(), String>,
-) {
+) -> Option<PathBuf> {
     let Some((request, result)) = with_switch(|state| state.result.take()) else {
-        return;
+        return None;
     };
     if !super::runtime::accepts(request.generation) {
-        return;
+        return None;
     }
     let first = result.and_then(|loaded| {
         let mut fresh = renderer
@@ -299,14 +303,20 @@ pub fn apply_pending(
     match first {
         Ok(()) => {
             super::state::set_skin(&request.rel);
+            let path = request.path.ok();
             with_switch(|state| {
+                state.recent.retain(|rel| rel != &request.rel);
+                state.recent.insert(0, request.rel.clone());
+                state.recent.truncate(8);
                 state.save = Some((request.serial, request.rel));
                 start_worker(state);
             });
+            path
         }
         Err(err) => {
             tracing::warn!(target: "desk_pet", skin = %request.rel, "换肤失败，保留旧皮套：{err}");
             with_switch(|state| state.issue = Some(err));
+            None
         }
     }
 }

@@ -55,7 +55,9 @@ pub(super) fn pump_messages() -> Result<bool, String> {
             return Ok(false);
         }
         unsafe {
-            if !super::super::chat::translate(&mut msg) {
+            if !super::super::chat::translate(&mut msg)
+                && !super::super::model_picker::translate(&mut msg)
+            {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

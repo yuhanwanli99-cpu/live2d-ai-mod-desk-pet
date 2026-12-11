@@ -53,6 +53,9 @@ mod chat;
 /// 窗线程每帧编排（仅 Windows）。
 #[cfg(windows)]
 mod companion;
+#[cfg(windows)]
+mod expression;
+mod interaction;
 /// `mods.desk-pet.config` 的写回（S4 起走宿主 ModOwnConfig）。
 pub(crate) mod manifest;
 /// 六组右键菜单（仅 Windows）。
@@ -60,12 +63,16 @@ pub(crate) mod manifest;
 mod menu;
 /// 「先进网页，再切桌宠」的模式切换。
 pub(crate) mod mode;
+#[cfg(windows)]
+mod model_picker;
 /// 窗线程与 HWND 槽（非 Windows 也编译：`start`/`shutdown` 要如实报「仅 Windows」）。
 pub(crate) mod runtime;
 /// 换肤（S4 起走宿主 ModModelCatalog）。
 pub(crate) mod skin;
 /// 运行期配置源（S4）：内存里的唯一一份，不再每次读 mods.json。
 pub(crate) mod state;
+#[cfg(windows)]
+mod tray_win;
 /// Win32 裸绑定（仅 Windows）。
 #[cfg(windows)]
 mod win32;

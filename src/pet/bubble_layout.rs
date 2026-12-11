@@ -260,6 +260,83 @@ pub fn place_pair(
     PairLayout { ai, user }
 }
 
+/// 先保留原布局；遮挡脸部或对话窗时，将两泡一起移到可用位置。
+pub fn avoid_obstacles(
+    initial: PairLayout,
+    bounds: BubbleRect,
+    obstacles: &[BubbleRect],
+    gap: i32,
+) -> PairLayout {
+    let fits = |item: BubbleRect| {
+        item.x >= bounds.x
+            && item.y >= bounds.y
+            && item.x + item.w <= bounds.x + bounds.w
+            && item.y + item.h <= bounds.y + bounds.h
+            && obstacles.iter().all(|other| {
+                item.x + item.w <= other.x
+                    || other.x + other.w <= item.x
+                    || item.y + item.h <= other.y
+                    || other.y + other.h <= item.y
+            })
+    };
+    for keep_user in [true, false] {
+        let base = PairLayout {
+            ai: initial.ai,
+            user: initial.user.filter(|_| keep_user || initial.ai.is_none()),
+        };
+        let items = [base.ai, base.user];
+        let Some(left) = items.iter().flatten().map(|r| r.x).min() else {
+            break;
+        };
+        let right = items
+            .iter()
+            .flatten()
+            .map(|r| r.x + r.w)
+            .max()
+            .unwrap_or(left);
+        let top = items.iter().flatten().map(|r| r.y).min().unwrap_or(0);
+        let bottom = items
+            .iter()
+            .flatten()
+            .map(|r| r.y + r.h)
+            .max()
+            .unwrap_or(top);
+        let mut shifts = vec![
+            (0, 0),
+            (bounds.x - left, 0),
+            (bounds.x + bounds.w - right, 0),
+            (0, bounds.y - top),
+            (0, bounds.y + bounds.h - bottom),
+        ];
+        for item in obstacles {
+            shifts.extend([
+                (item.x - gap - right, 0),
+                (item.x + item.w + gap - left, 0),
+                (0, item.y - gap - bottom),
+                (0, item.y + item.h + gap - top),
+            ]);
+        }
+        for (dx, dy) in shifts {
+            let shift = |r: BubbleRect| BubbleRect {
+                x: r.x + dx,
+                y: r.y + dy,
+                ..r
+            };
+            let layout = PairLayout {
+                ai: base.ai.map(shift),
+                user: base.user.map(shift),
+            };
+            if [layout.ai, layout.user].into_iter().flatten().all(fits) {
+                return layout;
+            }
+        }
+    }
+    PairLayout {
+        ai: None,
+        user: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

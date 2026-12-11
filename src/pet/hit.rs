@@ -114,6 +114,9 @@ mod platform {
         /// 窗左上角在屏幕上的位置（像素）；`UpdateLayeredWindow` 的 `pptDst` 用它。
         origin: Point,
         dragging: bool,
+        press: Option<super::super::interaction::Press>,
+        tap: Option<std::time::Instant>,
+        snap: [Option<i32>; 2],
         cursor_start: Point,
         origin_start: Point,
     }
@@ -138,6 +141,9 @@ mod platform {
             map: HitMap::new(),
             origin,
             dragging: false,
+            press: None,
+            tap: None,
+            snap: [None; 2],
             cursor_start: Point::default(),
             origin_start: origin,
         };
@@ -188,8 +194,25 @@ mod platform {
     }
 
     pub fn cancel_drag() {
-        with_state(|state| state.dragging = false);
+        with_state(|state| {
+            state.dragging = false;
+            state.press = None;
+        });
         unsafe { ReleaseCapture() };
+    }
+
+    pub fn begin_recording(now: std::time::Instant) -> bool {
+        with_state(|state| {
+            state
+                .press
+                .as_mut()
+                .is_some_and(|press| press.begin_recording(now))
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn take_tap() -> Option<std::time::Instant> {
+        with_state(|state| state.tap.take()).flatten()
     }
 
     /// 窗口过程里的鼠标消息；`Some(_)` = 已处理，`None` = 交回 `DefWindowProcW`。
@@ -268,6 +291,10 @@ mod platform {
             state.cursor_start = cursor;
             state.origin_start = state.origin;
             state.dragging = true;
+            state.press = Some(super::super::interaction::Press::new(
+                std::time::Instant::now(),
+            ));
+            state.snap = [None; 2];
             true
         })
         .unwrap_or(false);
@@ -285,6 +312,11 @@ mod platform {
 
     /// 拖动中：按「光标相对按下点的位移」移动窗，并更新窗原点。
     fn drag_move(hwnd: Hwnd) -> Lresult {
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let work = super::super::window::geometry::monitor_work(hwnd);
+        let snap_enabled = super::super::menu_state::get().snap;
+        let mut rect = Rect::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) };
         let moved = with_state(|state| {
             if !state.dragging {
                 return None;
@@ -292,10 +324,29 @@ mod platform {
             let cursor = cursor_pos();
             let dx = cursor.x - state.cursor_start.x;
             let dy = cursor.y - state.cursor_start.y;
-            // 相对按下点的位移交给按住说话状态机：>8 px 归拖拽、不录音。
-            super::super::talk::on_move(dx, dy);
-            let x = state.origin_start.x + dx;
-            let y = state.origin_start.y + dy;
+            if state.press.as_mut()?.moved(dx, dy, dpi) != super::super::interaction::Action::Drag {
+                return None;
+            }
+            super::super::talk::on_move(dx.signum() * 9, dy.signum() * 9);
+            let mut x = state.origin_start.x + dx;
+            let mut y = state.origin_start.y + dy;
+            if snap_enabled && let Some(work) = work {
+                use super::super::interaction::snap_axis;
+                (x, state.snap[0]) = snap_axis(
+                    x,
+                    work.left,
+                    work.right - (rect.right - rect.left),
+                    state.snap[0],
+                    dpi,
+                );
+                (y, state.snap[1]) = snap_axis(
+                    y,
+                    work.top,
+                    work.bottom - (rect.bottom - rect.top),
+                    state.snap[1],
+                    dpi,
+                );
+            }
             if x == state.origin.x && y == state.origin.y {
                 return None;
             }
@@ -327,6 +378,10 @@ mod platform {
         let was_dragging = with_state(|state| {
             let was = state.dragging;
             state.dragging = false;
+            let now = std::time::Instant::now();
+            if state.press.take().is_some_and(|press| press.tap(now)) {
+                state.tap = Some(now);
+            }
             was
         })
         .unwrap_or(false);
@@ -344,7 +399,8 @@ mod platform {
 
 #[cfg(windows)]
 pub use platform::{
-    cancel_drag, handle, install, is_dragging, mode, origin, refresh_map, set_mode, set_origin,
+    begin_recording, cancel_drag, handle, install, is_dragging, mode, origin, refresh_map,
+    set_mode, set_origin, take_tap,
 };
 
 #[cfg(test)]

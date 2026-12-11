@@ -47,6 +47,33 @@ impl Gate {
 }
 
 static GATE: Mutex<Gate> = Mutex::new(Gate::new());
+static ASR_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn activity() -> Option<&'static str> {
+    if with_gate(|g| g.recorder.is_some() || g.always.is_some()) {
+        Some("正在听")
+    } else if ASR_COUNT.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        Some("正在识别")
+    } else {
+        None
+    }
+}
+
+struct AsrTask;
+
+impl AsrTask {
+    fn begin() -> Self {
+        ASR_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for AsrTask {
+    fn drop(&mut self) {
+        ASR_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 static NOTICES: Mutex<Vec<(usize, Notice)>> = Mutex::new(Vec::new());
 
 fn with_gate<R>(f: impl FnOnce(&mut Gate) -> R) -> R {
@@ -329,9 +356,11 @@ fn finish(mut recorder: Recorder) {
         return;
     }
     let generation = super::super::runtime::generation();
+    let task = AsrTask::begin();
     std::thread::Builder::new()
             .name("desk-pet-asr".to_string())
             .spawn(move || {
+                let _task = task;
                 // 整段 WAV 交给宿主能力；本线程只等结果（阻塞 60s 级，故独立线程）。
                 let request = SpeechRequest {
                     audio: wav,
@@ -488,7 +517,7 @@ pub fn poll() -> Vec<Notice> {
         return drain_notices();
     }
     let should_start = with_gate(|g| g.hold.should_start(now));
-    if should_start {
+    if should_start && super::super::hit::begin_recording(now) {
         if bridge::is_playing() {
             with_gate(|g| g.hold.cancel());
         } else if !bridge::asr_available() {
