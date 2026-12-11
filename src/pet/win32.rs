@@ -359,6 +359,8 @@ unsafe extern "system" {
         rect: *const Rect,
     ) -> Bool;
     pub(super) fn SetForegroundWindow(hwnd: Hwnd) -> Bool;
+    pub(super) fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, flags: u32)
+    -> i32;
     // 简易会话框：工作区定位 + 只读多行 EDIT（不加载 Flutter / WebView）。
     pub(super) fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
     pub(super) fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;

@@ -12,11 +12,110 @@
 
 #![allow(unsafe_code)]
 
+use std::cell::RefCell;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use super::chat::{self, FlushError};
 use super::live;
 use super::menu_state::{self, Command, Group};
 use super::mode::{Mode, apply};
 use super::skin;
 use super::win32::*;
+
+enum Handoff {
+    Saving(mpsc::Receiver<Result<(), String>>),
+    Opening(Instant),
+}
+
+thread_local! {
+    static HANDOFF: RefCell<Option<Handoff>> = const { RefCell::new(None) };
+}
+
+pub(super) fn handoff_pending() -> bool {
+    HANDOFF.with_borrow(Option::is_some)
+}
+
+fn handoff_error(hwnd: Hwnd, reason: &str) {
+    tracing::warn!(target: "desk_pet", "{reason}");
+    unsafe {
+        MessageBoxW(
+            hwnd,
+            wide(reason).as_ptr(),
+            wide("切换到主窗口").as_ptr(),
+            0x30,
+        )
+    };
+}
+
+pub(super) fn finish_draft_handoff(
+    flush: impl FnOnce() -> Result<(), FlushError>,
+    open_main: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    flush().map_err(|error| match error {
+        FlushError::Conflict => "主窗口的草稿已改变。请核对另一端的草稿后再重试切换。".to_owned(),
+        FlushError::Failed => {
+            "无法确认草稿已保存。请检查宿主连接后重试，或先复制保存草稿。".to_owned()
+        }
+    })?;
+    open_main()
+}
+
+fn begin_handoff(hwnd: Hwnd) {
+    if handoff_pending() {
+        return;
+    }
+    if let Some(reason) = chat::handoff_blocker() {
+        handoff_error(hwnd, reason);
+        return;
+    }
+    chat::retain_draft();
+    chat::enable_chat(false);
+    let generation = super::runtime::generation();
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("desk-pet-main-window".into())
+        .spawn(move || {
+            let result = finish_draft_handoff(chat::flush_draft, || {
+                if !super::runtime::accepts(generation) {
+                    return Ok(());
+                }
+                apply(Mode::Web).reason.map_or(Ok(()), Err)
+            });
+            let _ = tx.send(result);
+        });
+    if worker.is_ok() {
+        HANDOFF.with_borrow_mut(|pending| *pending = Some(Handoff::Saving(rx)));
+    } else {
+        chat::enable_chat(true);
+        handoff_error(hwnd, "无法启动草稿交接，请重试。");
+    }
+}
+
+pub(super) fn poll_handoff(hwnd: Hwnd) {
+    let failure = HANDOFF.with_borrow_mut(|pending| {
+        let failure = match pending.as_ref()? {
+            Handoff::Saving(reply) => match reply.try_recv() {
+                Ok(Ok(())) => {
+                    // 宿主接受打开请求后，启动器仍需接管并关闭桌宠。
+                    *pending = Some(Handoff::Opening(Instant::now() + Duration::from_secs(15)));
+                    return None;
+                }
+                Ok(Err(reason)) => reason,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => "草稿交接中断，请重试。".into(),
+            },
+            Handoff::Opening(deadline) if Instant::now() < *deadline => return None,
+            Handoff::Opening(_) => "桌宠仍在运行，请检查主窗口是否已打开，然后重试。".into(),
+        };
+        pending.take();
+        Some(failure)
+    });
+    if let Some(reason) = failure {
+        chat::enable_chat(true);
+        handoff_error(hwnd, &reason);
+    }
+}
 
 /// 置顶与当前皮肤之外的一切都只住内存：这里只写 `mods.desk-pet.config`。
 /// M1R2：保存被拒（writer 队列满/关闭）必须**如实上报**——静默当成功
@@ -127,6 +226,9 @@ fn effect_of(command: &Command) -> Effect {
 }
 
 fn dispatch(hwnd: Hwnd, command: Command, skins: &[(String, String)]) {
+    if handoff_pending() && matches!(command, Command::ChatToggle) {
+        return;
+    }
     menu_state::apply(&command);
     match effect_of(&command) {
         Effect::None => {}
@@ -147,17 +249,7 @@ fn dispatch(hwnd: Hwnd, command: Command, skins: &[(String, String)]) {
             remember(live::set_always_on_top(next));
             tracing::info!(target: "desk_pet", on = next, "右键「置顶 / 取消置顶」");
         }
-        Effect::BackToWeb => {
-            super::chat::retain_draft();
-            let _ = std::thread::Builder::new()
-                .name("desk-pet-main-window".into())
-                .spawn(|| {
-                    super::chat::flush_draft();
-                    if let Some(reason) = apply(Mode::Web).reason {
-                        tracing::warn!(target: "desk_pet", "{reason}");
-                    }
-                });
-        }
+        Effect::BackToWeb => begin_handoff(hwnd),
         Effect::Reveal => unsafe {
             SendMessageW(hwnd, WM_REVEAL_PET, 0, 0);
         },

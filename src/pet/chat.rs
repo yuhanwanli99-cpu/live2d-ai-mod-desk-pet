@@ -17,10 +17,27 @@ mod window;
 
 pub(super) use disk::init as init_disk;
 pub(crate) use draft::install as install_shared_draft;
-pub(super) use draft::{flush as flush_draft, retain_current as retain_draft};
+pub(super) use draft::{FlushError, flush as flush_draft, retain_current as retain_draft};
 pub use transcript::{clear, progress, push};
 pub(super) use window::screen_rect;
 pub use window::{close, poll, set_pet_hwnd, translate};
+
+pub(super) fn handoff_blocker() -> Option<&'static str> {
+    let (input, sending) = with_native(|native| (native.input.map(hwnd), native.pending.is_some()));
+    if input.is_some_and(input::is_composing) {
+        return Some("请先完成输入法选词，再切换到主窗口。");
+    }
+    if sending {
+        return Some("请等待消息发送结束，再切换到主窗口。");
+    }
+    None
+}
+
+pub(super) fn enable_chat(enabled: bool) {
+    if let Some(chat) = with_native(|native| native.chat.map(hwnd)) {
+        unsafe { EnableWindow(chat, i32::from(enabled)) };
+    }
+}
 
 #[derive(Default)]
 struct Native {

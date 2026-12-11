@@ -111,6 +111,7 @@ impl Companion {
 
         // 4) 简易会话框按菜单状态开 / 关 / 置顶 / 重绘（独立于角色窗）。
         super::chat::poll();
+        super::menu::poll_handoff(self.pet_hwnd);
     }
 
     pub fn hide_bubbles(&mut self) {

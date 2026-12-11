@@ -144,6 +144,9 @@ unsafe extern "system" fn wnd_proc(
 ) -> Lresult {
     match message {
         WM_DESTROY => {
+            if !super::super::menu::handoff_pending() {
+                super::draft::retain_current();
+            }
             if let Some(input) = with_native(|native| native.input.map(hwnd)) {
                 let draft = text_of(input);
                 with_native(|native| native.draft = draft);
